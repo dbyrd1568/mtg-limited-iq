@@ -1,6 +1,7 @@
-import { Card, QuestionCategory, QuizOption, QuizQuestion, QuizSettings, SeventeenLandsSetData } from '../types/mtg';
+import { Card, MTGColor, QuestionCategory, QuizOption, QuizQuestion, QuizSettings, SeventeenLandsSetData } from '../types/mtg';
 import { is17LandsEligibleForSet } from './seventeenLands';
 import { getSetThreatCards } from './removalThreats';
+import { getWOTCArchetypesForSet } from './wotcArchetypes';
 
 function shuffle<T>(array: T[]): T[] {
   const arr = [...array];
@@ -15,6 +16,78 @@ function getRandomElements<T>(array: T[], count: number, excludePredicate?: (ite
   const filtered = excludePredicate ? array.filter(item => !excludePredicate(item)) : array;
   return shuffle(filtered).slice(0, count);
 }
+
+/**
+ * Parses a mana cost string into total mana value and per-color pip counts.
+ */
+function parseManaCost(manaCost?: string): { cmc: number; pips: Record<string, number>; hasHybridOrX: boolean } {
+  const pips: Record<string, number> = { W: 0, U: 0, B: 0, R: 0, G: 0 };
+  if (!manaCost) return { cmc: 0, pips, hasHybridOrX: false };
+
+  let cmc = 0;
+  let hasHybridOrX = false;
+  const tokens = manaCost.match(/\{([^}]+)\}/g) || [];
+  for (const raw of tokens) {
+    const inner = raw.slice(1, -1).toUpperCase();
+    if (/^\d+$/.test(inner)) {
+      cmc += Number(inner);
+    } else if (inner === 'X' || inner === 'Y' || inner === 'Z') {
+      hasHybridOrX = true;
+    } else if (inner.includes('/')) {
+      hasHybridOrX = true;
+      cmc += 1;
+    } else if (inner in pips) {
+      pips[inner] += 1;
+      cmc += 1;
+    } else {
+      cmc += 1;
+    }
+  }
+  return { cmc, pips, hasHybridOrX };
+}
+
+/**
+ * Returns true if `cardManaCost` could plausibly be cast using the mana represented by `openManaCost`.
+ * Used to guarantee open-mana distractors are NOT also live instant-speed threats for the same open mana.
+ */
+function canBeCastWithOpenMana(cardManaCost?: string, openManaCost?: string): boolean {
+  if (!cardManaCost || !openManaCost) return false;
+  const card = parseManaCost(cardManaCost);
+  const open = parseManaCost(openManaCost);
+
+  if (card.cmc > open.cmc) return false;
+  if (card.hasHybridOrX || open.hasHybridOrX) return true;
+
+  for (const color of ['W', 'U', 'B', 'R', 'G']) {
+    if (card.pips[color] > open.pips[color]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Returns true if two cards share at least one color.
+ */
+function sharesColor(a: Card, b: Card): boolean {
+  const colorsA = a.colors || [];
+  const colorsB = b.colors || [];
+  if (colorsA.length === 0 && colorsB.length === 0) return true;
+  return colorsA.some(c => colorsB.includes(c));
+}
+
+function summarizeOracle(text?: string, maxLen = 72): string {
+  if (!text) return '';
+  const singleLine = text.replace(/\s+/g, ' ').trim();
+  return singleLine.length > maxLen ? `${singleLine.slice(0, maxLen).trimEnd()}...` : singleLine;
+}
+
+const RARITY_ORDER: Record<string, number> = {
+  common: 0,
+  uncommon: 1,
+  rare: 2,
+  mythic: 3,
+};
 
 /**
  * Intrinsic limited card power heuristic for draft picks when empirical 17Lands data is unavailable or ineligible (< 2 weeks old).
@@ -35,7 +108,6 @@ function getIntrinsicCardPower(c: Card): number {
   return score;
 }
 
-
 // 1. Pack 1 Pick 1 (P1P1) Draft Priority Choice
 function generateP1P1Question(
   cards: Card[],
@@ -44,52 +116,93 @@ function generateP1P1Question(
 ): QuizQuestion | null {
   if (cards.length < 4) return null;
 
-  // Pick distinct cards representing a draft pack
-  const pool = [...cards];
-  const sample = getRandomElements(pool, Math.min(12, pool.length));
+  let bestCard: Card | null = null;
+  let distractors: Card[] = [];
 
-  const sortedByPower = sample.sort((a, b) => {
-    if (is17LandsEligible && landsData) {
-      const wrA = landsData.cards?.[a.name]?.win_rate;
-      const wrB = landsData.cards?.[b.name]?.win_rate;
-      if (typeof wrA === 'number' && typeof wrB === 'number') {
-        return wrB - wrA;
-      }
+  if (is17LandsEligible && landsData) {
+    // Strictly use cards with authentic 17Lands GIH WR so we never mix WR and heuristics
+    let ratedPool = cards.filter((c) => {
+      const d = landsData.cards?.[c.name];
+      return d && (d.game_count || 0) >= 50 && typeof d.win_rate === 'number';
+    });
+    if (ratedPool.length < 4) {
+      ratedPool = cards.filter((c) => {
+        const d = landsData.cards?.[c.name];
+        return d && (d.game_count || 0) > 0 && typeof d.win_rate === 'number';
+      });
     }
+    if (ratedPool.length < 4) return null;
+
+    const sample = getRandomElements(ratedPool, Math.min(14, ratedPool.length));
+    const sorted = [...sample].sort((a, b) => landsData.cards[b.name].win_rate - landsData.cards[a.name].win_rate);
+
+    const candidateBest = sorted[0];
+    const bestWr = landsData.cards[candidateBest.name].win_rate;
+
+    // Prefer a clear >= 2.0% WR lead over all 3 other pack cards, falling back to >= 1.0%
+    let lowerPool = sorted.slice(1).filter(c => bestWr - landsData.cards[c.name].win_rate >= 0.02);
+    if (lowerPool.length < 3) {
+      lowerPool = sorted.slice(1).filter(c => bestWr - landsData.cards[c.name].win_rate >= 0.01);
+    }
+    if (lowerPool.length < 3) {
+      lowerPool = sorted.slice(1).filter(c => bestWr > landsData.cards[c.name].win_rate);
+    }
+    if (lowerPool.length < 3) return null;
+
+    bestCard = candidateBest;
+    distractors = getRandomElements(lowerPool, 3);
+  } else {
     // Strict intrinsic limited heuristic when 17Lands is ineligible or unreleased (< 2 weeks old)
-    const scoreA = getIntrinsicCardPower(a);
-    const scoreB = getIntrinsicCardPower(b);
-    return scoreB - scoreA;
-  });
+    const sample = getRandomElements(cards, Math.min(14, cards.length));
+    const sorted = [...sample].sort((a, b) => getIntrinsicCardPower(b) - getIntrinsicCardPower(a));
+    const candidateBest = sorted[0];
+    const bestScore = getIntrinsicCardPower(candidateBest);
 
-  const bestCard = sortedByPower[0];
-  const packChoices = sortedByPower.slice(0, 4);
+    let lowerPool = sorted.slice(1).filter(c => bestScore - getIntrinsicCardPower(c) >= 10);
+    if (lowerPool.length < 3) {
+      lowerPool = sorted.slice(1).filter(c => bestScore > getIntrinsicCardPower(c));
+    }
+    if (lowerPool.length < 3) {
+      lowerPool = sorted.slice(1);
+    }
+    if (lowerPool.length < 3) return null;
 
-  const options: QuizOption[] = shuffle(packChoices.map((c) => {
+    bestCard = candidateBest;
+    distractors = getRandomElements(lowerPool, 3);
+  }
+
+  if (!bestCard || distractors.length < 3) return null;
+
+  // Shuffle pack cards once so packCards order and options order stay 1-to-1 aligned
+  const packCards = shuffle([bestCard, ...distractors]);
+
+  const options: QuizOption[] = packCards.map((c) => {
     const wr = is17LandsEligible ? landsData?.cards?.[c.name]?.win_rate : undefined;
-    const wrText = typeof wr === 'number' ? ` (${(wr * 100).toFixed(1)}% GIH WR)` : '';
-    const isBest = c.id === bestCard.id;
+    const isBest = c.id === bestCard!.id;
     return {
       id: c.id,
-      label: `${c.name} ${c.mana_cost || ''}`,
-      description: `${c.type_line} • ${c.rarity.toUpperCase()}${wrText}`,
+      label: c.name,
+      description: `${c.type_line} • ${c.rarity.toUpperCase()}`,
+      revealNote: typeof wr === 'number' ? `${(wr * 100).toFixed(1)}% GIH WR` : undefined,
       manaCost: c.mana_cost,
       isCorrect: isBest,
     };
-  }));
+  });
 
-  const rationale = (is17LandsEligible && landsData?.cards?.[bestCard.name]?.win_rate)
-    ? `${bestCard.name} boasts a ${(landsData.cards[bestCard.name].win_rate * 100).toFixed(1)}% GIH Win Rate on 17Lands, making it the premier first pick in this pack.`
-    : `${bestCard.name} (${bestCard.mana_cost || 'Cost N/A'}, ${bestCard.type_line}) is the premier P1P1 choice in this pack due to its raw card efficiency, removal/bomb status, and format-defining impact.`;
+  const bestWr = is17LandsEligible ? landsData?.cards?.[bestCard.name]?.win_rate : undefined;
+  const rationale = typeof bestWr === 'number'
+    ? `${bestCard.name} leads this pack at ${(bestWr * 100).toFixed(1)}% GIH Win Rate on 17Lands, making it the highest-equity first pick.`
+    : `${bestCard.name} (${bestCard.mana_cost || 'Cost N/A'}, ${bestCard.type_line}) is the premier P1P1 choice in this pack due to its raw card efficiency, removal/bomb status, and format impact.`;
 
   return {
     id: `p1p1_${bestCard.id}_${Date.now()}_${Math.random()}`,
     category: 'p1p1_pick',
-    type: 'multiple_choice',
+    type: 'p1p1_pack',
     title: 'Pack 1, Pick 1 (P1P1) Draft Priority',
-    prompt: `You open this booster pack in Draft. Which of these 4 cards is the optimal First Pick to maximize your win equity?`,
-    tacticalContext: `In P1P1, prioritize flexible top-tier bombs and premium unconditional removal over narrow synergy pieces to stay open.`,
+    prompt: `You open this booster pack in Draft. Which of these 4 cards is the optimal First Pick?`,
+    tacticalContext: `In P1P1, prioritize flexible top-tier bombs and efficient unconditional removal over narrow synergy pieces to stay open.`,
     card: bestCard,
+    packCards,
     obfuscation: {
       target: 'none',
       style: 'blur',
@@ -106,48 +219,73 @@ function generateTrapOrSleeperQuestion(
   landsData: SeventeenLandsSetData | null,
   is17LandsEligible: boolean
 ): QuizQuestion | null {
-  // If set is unreleased or < 2 weeks old, or lacks authentic 17Lands telemetry, return null immediately
   if (!is17LandsEligible || !landsData || cards.length < 2) return null;
 
-  // Filter strictly to cards with authentic 17Lands telemetry
-  const validCards = cards.filter((c) => {
+  // Prefer cards with meaningful 17Lands sample size
+  let validCards = cards.filter((c) => {
     const d = landsData.cards?.[c.name];
-    return d && (d.game_count || 0) > 0 && typeof d.win_rate === 'number' && typeof d.avg_seen === 'number';
+    return d && (d.game_count || 0) >= 100 && typeof d.win_rate === 'number' && typeof d.avg_seen === 'number';
   });
+  if (validCards.length === 0) {
+    validCards = cards.filter((c) => {
+      const d = landsData.cards?.[c.name];
+      return d && (d.game_count || 0) >= 25 && typeof d.win_rate === 'number' && typeof d.avg_seen === 'number';
+    });
+  }
+  if (validCards.length === 0) {
+    validCards = cards.filter((c) => {
+      const d = landsData.cards?.[c.name];
+      return d && (d.game_count || 0) > 0 && typeof d.win_rate === 'number' && typeof d.avg_seen === 'number';
+    });
+  }
   if (validCards.length === 0) return null;
 
-  // Find a card with notable difference between ALSA and GIH WR
-  const candidates = validCards.filter((c) => {
-    const data = landsData.cards[c.name];
-    // Trap: ALSA < 4.0 but WR < 53.5%
-    const isTrap = data.avg_seen <= 3.8 && data.win_rate < 0.535;
-    // Sleeper: ALSA > 5.2 but WR >= 56.0%
-    const isSleeper = data.avg_seen >= 5.2 && data.win_rate >= 0.560;
-    return isTrap || isSleeper;
-  });
-
-  const target = candidates.length > 0
-    ? candidates[Math.floor(Math.random() * candidates.length)]
-    : validCards[Math.floor(Math.random() * validCards.length)];
-
-  const data = landsData.cards[target.name];
-  if (!data || typeof data.avg_seen !== 'number' || typeof data.win_rate !== 'number') {
+  const classify = (avgSeen: number, wr: number, relaxed: boolean): 'trap' | 'sleeper' | null => {
+    if (!relaxed) {
+      if (avgSeen <= 4.2 && wr < 0.535) return 'trap';
+      if (avgSeen >= 5.0 && wr >= 0.560) return 'sleeper';
+      return null;
+    }
+    if (avgSeen <= 4.6 && wr <= 0.540) return 'trap';
+    if (avgSeen >= 4.8 && wr >= 0.555) return 'sleeper';
     return null;
+  };
+
+  let candidates = validCards
+    .map((c) => ({ card: c, role: classify(landsData.cards[c.name].avg_seen, landsData.cards[c.name].win_rate, false) }))
+    .filter((entry): entry is { card: Card; role: 'trap' | 'sleeper' } => entry.role !== null);
+
+  if (candidates.length === 0) {
+    candidates = validCards
+      .map((c) => ({ card: c, role: classify(landsData.cards[c.name].avg_seen, landsData.cards[c.name].win_rate, true) }))
+      .filter((entry): entry is { card: Card; role: 'trap' | 'sleeper' } => entry.role !== null);
   }
 
-  const isTrap = data.avg_seen <= 4.0 && data.win_rate < 0.54;
+  // Never misclassify random average/unplayable cards when no genuine Trap or Sleeper exists
+  if (candidates.length === 0) return null;
+
+  const picked = candidates[Math.floor(Math.random() * candidates.length)];
+  const target = picked.card;
+  const isTrap = picked.role === 'trap';
+  const data = landsData.cards[target.name];
+
   const wrPercent = (data.win_rate * 100).toFixed(1);
   const alsaFormatted = data.avg_seen.toFixed(1);
+  const gamesText = data.game_count ? ` across ${data.game_count.toLocaleString()} games` : '';
 
   const options: QuizOption[] = [
     {
       id: 'trap',
-      label: 'Draft Trap (Overrated by players: picked early, but underperforms in win rate)',
+      label: 'Draft Trap',
+      description: 'Overrated — taken early in packs, but underperforms in win rate',
+      revealNote: isTrap ? `ALSA ${alsaFormatted} • ${wrPercent}% GIH WR` : undefined,
       isCorrect: isTrap,
     },
     {
       id: 'sleeper',
-      label: 'Sleeper (Undervalued: wheels late in packs, but boasts a high win rate)',
+      label: 'Sleeper',
+      description: 'Undervalued — wheels late in packs, but overperforms in win rate',
+      revealNote: !isTrap ? `ALSA ${alsaFormatted} • ${wrPercent}% GIH WR` : undefined,
       isCorrect: !isTrap,
     },
   ];
@@ -157,8 +295,8 @@ function generateTrapOrSleeperQuestion(
     category: 'trap_or_sleeper',
     type: 'multiple_choice',
     title: '17Lands Trap vs. Sleeper Detection',
-    prompt: `17Lands Data: "${target.name}" is drafted on average at Pick ${alsaFormatted} (ALSA), with a ${wrPercent}% Games-In-Hand Win Rate. Is this card a Draft Trap or a Sleeper?`,
-    tacticalContext: `Identifying draft traps prevents wasting early picks on flashy cards that lose games, while identifying sleepers rewards you on late pack wheels.`,
+    prompt: `According to 17Lands format data, is "${target.name}" a Draft Trap or a Sleeper?`,
+    tacticalContext: `Evaluating how a card actually plays versus how early drafters take it separates trophy decks from flashy traps.`,
     card: target,
     obfuscation: {
       target: 'none',
@@ -166,101 +304,157 @@ function generateTrapOrSleeperQuestion(
     },
     options,
     correctAnswer: isTrap ? 'trap' : 'sleeper',
-    explanation: `"${target.name}" is a ${isTrap ? 'DRAFT TRAP' : 'SLEEPER'}. It is taken at Pick ${alsaFormatted} with a ${wrPercent}% GIH Win Rate on 17Lands.`,
+    explanation: `"${target.name}" is a ${isTrap ? 'DRAFT TRAP' : 'SLEEPER'}. On 17Lands it has an ALSA of Pick ${alsaFormatted} with a ${wrPercent}% GIH Win Rate${gamesText}.`,
   };
 }
 
 // 3. Quadrant Theory: Stabilizer vs Stall-Breaker
 function generateQuadrantQuestion(cards: Card[]): QuizQuestion | null {
-  const removals = cards.filter(c => c.is_removal);
-  const fliersOrBombs = cards.filter(c => (c.keywords || []).some(k => ['Flying', 'Menace', 'Trample'].includes(k)) || c.cmc >= 5);
-  const fillers = cards.filter(c => !c.is_removal && c.cmc <= 2);
+  const nonLands = cards.filter(c => !c.is_land && !(c.type_line || '').toLowerCase().includes('land'));
+  if (nonLands.length < 4) return null;
 
-  if (removals.length === 0 || fliersOrBombs.length === 0 || fillers.length === 0) return null;
+  const removals = nonLands.filter(c => c.is_removal);
+  const stallBreakers = nonLands.filter(c =>
+    !c.is_removal &&
+    (c.keywords || []).some(k => k === 'Flying' || k === 'Menace') &&
+    (c.is_creature ? (Number(c.power) >= 2 || Number.isNaN(Number(c.power))) : true)
+  );
 
   const isBehindScenario = Math.random() > 0.5;
 
-  if (isBehindScenario) {
-    // Quadrant: When Behind
+  if (isBehindScenario && removals.length > 0) {
+    // Quadrant: When Behind (Stabilizer / Removal)
     const correctCard = removals[Math.floor(Math.random() * removals.length)];
-    const wrong1 = fliersOrBombs[Math.floor(Math.random() * fliersOrBombs.length)];
-    const wrong2 = fillers[Math.floor(Math.random() * fillers.length)];
-    const wrong3 = cards.find(c => c.type_line.includes('Instant') && c.is_combat_trick) || cards[0];
+    const nonRemovalPool = nonLands.filter(c =>
+      c.id !== correctCard.id &&
+      !c.is_removal &&
+      !(c.oracle_text || '').toLowerCase().includes('destroy all') &&
+      !(c.oracle_text || '').toLowerCase().includes('exile all') &&
+      !(c.keywords || []).includes('Lifelink')
+    );
 
-    const options: QuizOption[] = shuffle([
-      { id: correctCard.id, label: `${correctCard.name} (${correctCard.mana_cost})`, description: correctCard.oracle_text?.slice(0, 60) + '...', isCorrect: true },
-      { id: wrong1.id, label: `${wrong1.name} (${wrong1.mana_cost})`, description: wrong1.oracle_text?.slice(0, 60) + '...', isCorrect: false },
-      { id: wrong2.id, label: `${wrong2.name} (${wrong2.mana_cost})`, description: wrong2.oracle_text?.slice(0, 60) + '...', isCorrect: false },
-      { id: wrong3.id, label: `${wrong3.name} (${wrong3.mana_cost})`, description: wrong3.oracle_text?.slice(0, 60) + '...', isCorrect: false },
-    ]);
+    if (nonRemovalPool.length < 3) return null;
+    const distractors = getRandomElements(nonRemovalPool, 3);
+    const packCards = shuffle([correctCard, ...distractors]);
+
+    const options: QuizOption[] = packCards.map(c => ({
+      id: c.id,
+      label: c.name,
+      description: c.type_line,
+      revealNote: c.id === correctCard.id ? 'Direct Removal / Stabilizer' : 'Low Stabilization Impact',
+      manaCost: c.mana_cost,
+      isCorrect: c.id === correctCard.id,
+    }));
 
     return {
       id: `quad_behind_${correctCard.id}_${Date.now()}_${Math.random()}`,
       category: 'quadrant_role',
-      type: 'multiple_choice',
+      type: 'p1p1_pack',
       title: 'Quadrant Theory: Stabilization When Behind',
-      prompt: `You are falling BEHIND on board against an aggressive curve-out. According to Quadrant Theory, which card provides the highest stabilization / turnaround equity?`,
-      tacticalContext: `Cards that perform when 'Behind' prevent losses. Unconditional removal and defensive stabilizers swing games back into parity.`,
+      prompt: `You are falling BEHIND on board against an aggressive start. Which of these 4 cards offers the best stabilization?`,
+      tacticalContext: `Cards that excel when Behind stop the bleeding by directly answering the opponent's best threat.`,
       card: correctCard,
+      packCards,
       obfuscation: { target: 'none', style: 'blur' },
       options,
       correctAnswer: correctCard.id,
-      explanation: `${correctCard.name} (${correctCard.mana_cost}) directly answers the opponent's biggest threat, stabilizing the board when you are behind.`,
+      explanation: `${correctCard.name} (${correctCard.mana_cost || 'N/A'}) directly removes or neutralizes an opposing threat to stabilize the board when you are behind.`,
     };
-  } else {
-    // Quadrant: At Parity (Stall-Breaker)
-    const correctCard = fliersOrBombs[Math.floor(Math.random() * fliersOrBombs.length)];
-    const distractors = getRandomElements(cards, 3, c => c.id === correctCard.id || c.keywords.includes('Flying'));
+  } else if (stallBreakers.length > 0) {
+    // Quadrant: At Parity (Evasive Stall-Breaker)
+    const correctCard = stallBreakers[Math.floor(Math.random() * stallBreakers.length)];
+    const groundDistractorPool = nonLands.filter(c =>
+      c.id !== correctCard.id &&
+      !c.is_removal &&
+      c.cmc < 5 &&
+      !(c.keywords || []).some(k => ['Flying', 'Menace', 'Trample', 'Deathtouch'].includes(k)) &&
+      !(c.oracle_text || '').toLowerCase().includes("can't be blocked")
+    );
 
-    const options: QuizOption[] = shuffle([
-      { id: correctCard.id, label: `${correctCard.name} (${correctCard.mana_cost})`, description: correctCard.oracle_text?.slice(0, 60) + '...', isCorrect: true },
-      ...distractors.map(d => ({ id: d.id, label: `${d.name} (${d.mana_cost})`, description: d.oracle_text?.slice(0, 60) + '...', isCorrect: false }))
-    ]);
+    if (groundDistractorPool.length < 3) return null;
+    const distractors = getRandomElements(groundDistractorPool, 3);
+    const packCards = shuffle([correctCard, ...distractors]);
+
+    const options: QuizOption[] = packCards.map(c => ({
+      id: c.id,
+      label: c.name,
+      description: c.type_line,
+      revealNote: c.id === correctCard.id ? 'Evasive Stall-Breaker' : 'Ground / Low Parity Reach',
+      manaCost: c.mana_cost,
+      isCorrect: c.id === correctCard.id,
+    }));
 
     return {
       id: `quad_parity_${correctCard.id}_${Date.now()}_${Math.random()}`,
       category: 'quadrant_role',
-      type: 'multiple_choice',
+      type: 'p1p1_pack',
       title: 'Quadrant Theory: Stall-Breakers at Parity',
-      prompt: `Both players have clogged the ground with blockers and are stalled at PARITY. Which card is the premier Stall-Breaker to break the deadlock?`,
-      tacticalContext: `At parity, ground beaters cannot attack profitably. Evasion (Flying/Menace) and repeatable card advantage break stalls and win games.`,
+      prompt: `Both players have clogged the ground with blockers and are stalled at PARITY. Which of these 4 cards breaks the deadlock best?`,
+      tacticalContext: `At parity, ground creatures trade off or get brick-walled. Evasion lets you push damage past stalled boards.`,
       card: correctCard,
+      packCards,
       obfuscation: { target: 'none', style: 'blur' },
       options,
       correctAnswer: correctCard.id,
-      explanation: `${correctCard.name} (${correctCard.mana_cost}) provides critical evasion/reach to attack past ground blockers when games stall at parity.`,
+      explanation: `${correctCard.name} (${correctCard.mana_cost || 'N/A'}) brings built-in evasion to attack past ground blockers when the board stalls at parity.`,
     };
   }
+
+  return null;
 }
 
 // 4. Combat Tricks & Open Mana Blowout Anticipation
 function generateCombatTrickQuestion(cards: Card[], trickCards: Card[]): QuizQuestion | null {
-  const pool = trickCards.length >= 2 ? trickCards : cards.filter(c => c.is_instant_speed);
-  if (pool.length < 2) return null;
+  const validTricks = trickCards.filter(c => Boolean(c.mana_cost));
+  const pool = validTricks.length >= 1
+    ? validTricks
+    : cards.filter(c => c.is_instant_speed && Boolean(c.mana_cost) && !c.is_land);
+  if (pool.length < 1 || cards.length < 4) return null;
 
   const target = pool[Math.floor(Math.random() * pool.length)];
-  const distractors = getRandomElements(cards, Math.min(3, cards.length - 1), c => c.id === target.id);
-  const manaHint = target.mana_cost || 'Open Mana';
+  const manaHint = target.mana_cost || '';
 
-  const options: QuizOption[] = shuffle([
-    { id: target.id, label: target.name, description: target.oracle_text?.slice(0, 75) + '...', manaCost: target.mana_cost, isCorrect: true },
-    ...distractors.map(d => ({
-      id: d.id,
-      label: d.name,
-      description: d.oracle_text?.slice(0, 75) + '...',
-      manaCost: d.mana_cost,
-      isCorrect: false,
-    }))
-  ]);
+  // Distractors must NOT also be instant-speed combat tricks castable with the exact same open mana
+  const isNotCompetingTrick = (c: Card) => {
+    if (c.id === target.id || c.is_land) return false;
+    if ((c.is_combat_trick || c.is_instant_speed) && canBeCastWithOpenMana(c.mana_cost, manaHint)) {
+      return false;
+    }
+    return true;
+  };
+
+  // Prefer same-color distractors so players must actually recall the set's open-mana tricks
+  const sameColorDistractors = cards.filter(c => isNotCompetingTrick(c) && sharesColor(c, target));
+  const fallbackDistractors = cards.filter(c => isNotCompetingTrick(c) && !sharesColor(c, target));
+
+  const pickedSameColor = getRandomElements(sameColorDistractors, 3);
+  const distractors = pickedSameColor.length === 3
+    ? pickedSameColor
+    : [...pickedSameColor, ...getRandomElements(fallbackDistractors, 3 - pickedSameColor.length)];
+
+  if (distractors.length < 3) return null;
+
+  const choices = shuffle([target, ...distractors]);
+  const options: QuizOption[] = choices.map((c) => {
+    const isInstant = Boolean(c.is_instant_speed || (c.type_line || '').toLowerCase().includes('instant') || (c.keywords || []).includes('Flash'));
+    return {
+      id: c.id,
+      label: c.name,
+      // Zero mana cost or oracle text before answering!
+      revealNote: `${c.mana_cost || 'N/A'} • ${isInstant ? 'Instant-speed' : (c.type_line || 'Card').split('—')[0].trim()} — ${summarizeOracle(c.oracle_text, 68)}`,
+      isCorrect: c.id === target.id,
+    };
+  });
 
   return {
     id: `trick_${target.id}_${Date.now()}_${Math.random()}`,
     category: 'combat_tricks',
     type: 'multiple_choice',
     title: 'Combat Trick & Open Mana Anticipation',
-    prompt: `Your opponent has ${manaHint} untapped during combat. Which of these instant-speed spells do you need to play around?`,
-    tacticalContext: `In Limited, anticipating opponent's open mana before making attacks or blocks is the #1 skill separating intermediate players from trophy leaders.`,
+    prompt: `Your opponent has ${manaHint} untapped during combat. Which card from this set is an instant-speed combat trick they can cast right now?`,
+    tacticalContext: `Recognizing live instant-speed tricks from opponent open mana before declaring attacks or blocks prevents game-losing blowouts.`,
     card: target,
+    hideCardBeforeAnswer: true,
     obfuscation: {
       target: 'name_and_cost',
       style: 'blur',
@@ -275,15 +469,22 @@ function generateCombatTrickQuestion(cards: Card[], trickCards: Card[]): QuizQue
 
 // 5. Instant vs Sorcery Speed
 function generateInstantSpeedQuestion(cards: Card[]): QuizQuestion | null {
-  const spells = cards.filter(c => !c.is_creature && !c.is_land && (c.type_line.includes('Instant') || c.type_line.includes('Sorcery')));
+  const spells = cards.filter((c) => {
+    if (c.is_creature || c.is_land) return false;
+    const tl = (c.type_line || '').toLowerCase();
+    const hasInstant = tl.includes('instant');
+    const hasSorcery = tl.includes('sorcery');
+    // Exclude split Instant // Sorcery cards that match both
+    return hasInstant !== hasSorcery;
+  });
   if (spells.length === 0) return null;
 
   const target = spells[Math.floor(Math.random() * spells.length)];
-  const isInstant = target.type_line.toLowerCase().includes('instant');
+  const isInstant = (target.type_line || '').toLowerCase().includes('instant');
 
   const options: QuizOption[] = [
-    { id: 'instant', label: 'Instant Speed (Can be cast on opponent\'s turn / during combat)', isCorrect: isInstant },
-    { id: 'sorcery', label: 'Sorcery Speed (Main phase only, empty stack)', isCorrect: !isInstant },
+    { id: 'instant', label: 'Instant Speed', description: 'Can be cast on opponent\'s turn or during combat', isCorrect: isInstant },
+    { id: 'sorcery', label: 'Sorcery Speed', description: 'Main phase only with an empty stack', isCorrect: !isInstant },
   ];
 
   return {
@@ -291,45 +492,63 @@ function generateInstantSpeedQuestion(cards: Card[]): QuizQuestion | null {
     category: 'instant_speed',
     type: 'multiple_choice',
     title: 'Speed & Cast Timing Verification',
-    prompt: `Is "${target.name}" cast at Instant speed or Sorcery speed?`,
-    tacticalContext: `Mistaking a sorcery for an instant can lose you an entire game when trying to interact in response to a pump spell or during opponent's end step.`,
+    prompt: `Is "${target.name}" an Instant or a Sorcery?`,
+    tacticalContext: `Mistaking a sorcery for an instant can cost you a game when sequencing removal or holding up mana for combat.`,
     card: target,
     obfuscation: {
-      target: 'type_line',
+      target: 'type_and_text',
       style: 'blur',
-      customOverlayText: 'Type Line Concealed',
+      customOverlayText: 'Type & Rules Concealed',
     },
     options,
     correctAnswer: isInstant ? 'instant' : 'sorcery',
-    explanation: `${target.name} is a ${target.type_line}. Cost: ${target.mana_cost}.`,
+    explanation: `${target.name} is a ${target.type_line} (${target.mana_cost || 'N/A'}). ${summarizeOracle(target.oracle_text, 120)}`,
   };
 }
 
 // 6. Mana Cost, Curve & Splashability
 function generateManaCostAndSplashQuestion(cards: Card[]): QuizQuestion | null {
-  const pool = cards.filter(c => c.mana_cost && c.mana_cost.length > 0);
-  if (pool.length < 2) return null;
+  const pool = cards.filter(c => c.mana_cost && c.mana_cost.length > 0 && !c.is_land);
+  if (pool.length < 4) return null;
 
   const isSplashQuestion = Math.random() > 0.5;
 
   if (isSplashQuestion) {
-    const target = pool[Math.floor(Math.random() * pool.length)];
-    // Check if card has double colored pips e.g. {G}{G}, {U}{U}, {W}{W}
-    const manaStr = target.mana_cost || '';
-    const colorMatches = (manaStr.match(/[WUBRG]/g) || []) as string[];
-    const hasDoublePips = colorMatches.some((color: string, idx: number) => colorMatches.indexOf(color) !== idx);
+    // Strictly monocolored non-land spells with unambiguous splashability
+    const splashCandidates = pool.filter((c) => {
+      const colors = c.colors || [];
+      if (colors.length !== 1) return false;
+      const parsed = parseManaCost(c.mana_cost);
+      if (parsed.hasHybridOrX) return false;
+      const totalColoredPips = Object.values(parsed.pips).reduce((a, b) => a + b, 0);
+      if (totalColoredPips === 0) return false;
 
+      const isClearSafeSplash =
+        totalColoredPips === 1 &&
+        c.cmc >= 3 &&
+        (c.is_removal || c.rarity === 'rare' || c.rarity === 'mythic' || c.cmc >= 4);
+      const isClearBadSplash = totalColoredPips >= 2 || c.cmc <= 2;
+
+      return isClearSafeSplash || isClearBadSplash;
+    });
+
+    if (splashCandidates.length === 0) return null;
+
+    const target = splashCandidates[Math.floor(Math.random() * splashCandidates.length)];
+    const parsed = parseManaCost(target.mana_cost);
+    const totalColoredPips = Object.values(parsed.pips).reduce((a, b) => a + b, 0);
+    const hasDoublePips = totalColoredPips >= 2;
     const isSplashable = !hasDoublePips && target.cmc >= 3;
 
     const options: QuizOption[] = [
       {
         id: 'yes_splash',
-        label: `Splashable: Single colored pip is easily supported with 3 splash mana sources`,
+        label: 'Yes — Safe Splash',
         isCorrect: isSplashable,
       },
       {
         id: 'no_splash',
-        label: `Not Splashable: Double colored pips or cheap curve card requiring heavy mana base commitment`,
+        label: 'No — Too Demanding to Splash',
         isCorrect: !isSplashable,
       },
     ];
@@ -338,24 +557,62 @@ function generateManaCostAndSplashQuestion(cards: Card[]): QuizQuestion | null {
       id: `splash_${target.id}_${Date.now()}_${Math.random()}`,
       category: 'mana_cost_and_splash',
       type: 'multiple_choice',
-      title: 'Mana Base Math & Splashability Rule',
-      prompt: `In Limited 2-color draft deckbuilding, is "${target.name}" (${target.mana_cost}) safely splashable as a 3rd color?`,
-      tacticalContext: `Frank Karsten's rule of splashing: Never splash double-pip cards ({C}{C}) or early 1-2 drops. Only splash high-impact single-pip cards with 3+ mana sources.`,
+      title: 'Mana Base Math & Splashability',
+      prompt: `You are drafting a 2-color deck with 3 fixing sources for a splash color. Should you splash "${target.name}"?`,
+      tacticalContext: `Evaluate both the colored pip commitment and when in the game you need to cast this card on curve.`,
       card: target,
       obfuscation: { target: 'none', style: 'blur' },
       options,
       correctAnswer: isSplashable ? 'yes_splash' : 'no_splash',
-      explanation: `${target.name} costs ${target.mana_cost}. It is ${isSplashable ? 'SAFE' : 'NOT SAFE'} to splash because ${hasDoublePips ? 'double colored pips require 7+ sources' : target.cmc <= 2 ? 'early 2-drops must be played on turn 2' : 'single colored pip is easily enabled with 3 sources'}.`,
+      explanation: `${target.name} costs ${target.mana_cost} (CMC ${target.cmc}). By Frank Karsten's mana math, it is ${
+        isSplashable ? 'SAFE' : 'NOT SAFE'
+      } to splash off 3 sources because ${
+        hasDoublePips
+          ? 'double colored pips require ~7+ sources to cast reliably'
+          : target.cmc <= 2
+          ? 'early 1–2 drops lose most of their value when stuck in hand waiting for a splash land'
+          : 'a single colored pip on a mid/late-game impact spell is well supported by 3 sources'
+      }.`,
     };
   } else {
-    // Exact Mana Cost Recall
+    // Exact Mana Cost Recall (deduplicated realistic mana costs)
     const target = pool[Math.floor(Math.random() * pool.length)];
-    const similarDistractors = cards.filter(c => c.id !== target.id && c.mana_cost && c.mana_cost !== target.mana_cost);
-    const picked = getRandomElements(similarDistractors, Math.min(3, similarDistractors.length));
+    const targetCost = target.mana_cost!;
+
+    // Prefer same-color and nearby-CMC distractors with strictly unique mana_cost strings
+    const sameColorNearby = pool.filter(c =>
+      c.mana_cost &&
+      c.mana_cost !== targetCost &&
+      sharesColor(c, target) &&
+      Math.abs(c.cmc - target.cmc) <= 2
+    );
+    const otherDistinct = pool.filter(c => c.mana_cost && c.mana_cost !== targetCost);
+
+    const uniqueCosts: string[] = [];
+    const seen = new Set<string>([targetCost]);
+
+    for (const c of shuffle(sameColorNearby)) {
+      if (c.mana_cost && !seen.has(c.mana_cost)) {
+        seen.add(c.mana_cost);
+        uniqueCosts.push(c.mana_cost);
+        if (uniqueCosts.length >= 3) break;
+      }
+    }
+    if (uniqueCosts.length < 3) {
+      for (const c of shuffle(otherDistinct)) {
+        if (c.mana_cost && !seen.has(c.mana_cost)) {
+          seen.add(c.mana_cost);
+          uniqueCosts.push(c.mana_cost);
+          if (uniqueCosts.length >= 3) break;
+        }
+      }
+    }
+
+    if (uniqueCosts.length < 3) return null;
 
     const options: QuizOption[] = shuffle([
-      { id: target.mana_cost || '{1}', label: target.mana_cost || '', isCorrect: true },
-      ...picked.map(d => ({ id: d.mana_cost || '{2}', label: d.mana_cost || '', isCorrect: false }))
+      { id: targetCost, label: targetCost, manaCost: targetCost, isCorrect: true },
+      ...uniqueCosts.map(cost => ({ id: cost, label: cost, manaCost: cost, isCorrect: false })),
     ]);
 
     return {
@@ -364,7 +621,7 @@ function generateManaCostAndSplashQuestion(cards: Card[]): QuizQuestion | null {
       type: 'multiple_choice',
       title: 'Exact Mana Cost & Curve Memorization',
       prompt: `What is the exact casting cost of "${target.name}"?`,
-      tacticalContext: `Knowing exact casting costs allows you to calculate double-spelling opportunities and curve efficiency.`,
+      tacticalContext: `Knowing exact casting costs lets you plan double-spell turns and anticipate opponent open mana.`,
       card: target,
       obfuscation: {
         target: 'mana_cost',
@@ -372,40 +629,45 @@ function generateManaCostAndSplashQuestion(cards: Card[]): QuizQuestion | null {
         customOverlayText: 'Mana Cost Concealed',
       },
       options,
-      correctAnswer: target.mana_cost || '',
-      explanation: `${target.name} costs exactly ${target.mana_cost} (CMC ${target.cmc}).`,
+      correctAnswer: targetCost,
+      explanation: `${target.name} costs exactly ${targetCost} (Mana Value ${target.cmc}).`,
     };
   }
 }
 
 // 7. Power / Toughness & Combat Math
 function generatePowerToughnessQuestion(cards: Card[]): QuizQuestion | null {
-  const creatures = cards.filter(c => c.power !== undefined && c.toughness !== undefined && !c.power.includes('*'));
+  const creatures = cards.filter(
+    c => /^\d+$/.test(c.power || '') && /^\d+$/.test(c.toughness || '')
+  );
   if (creatures.length < 1) return null;
 
   const target = creatures[Math.floor(Math.random() * creatures.length)];
-  const correctPT = `${target.power}/${target.toughness}`;
+  const p = Number(target.power);
+  const t = Number(target.toughness);
+  const correctPT = `${p}/${t}`;
 
-  const p = parseInt(target.power || '2') || 2;
-  const t = parseInt(target.toughness || '2') || 2;
-
-  const variations = [
+  const candidateVariations = [
     `${p + 1}/${t}`,
     `${p}/${t + 1}`,
-    `${Math.max(1, p - 1)}/${t}`,
-    `${p}/${Math.max(1, t - 1)}`,
-    `${t}/${p}`,
+    ...(p > 0 ? [`${p - 1}/${t}`] : [`${p}/${t + 2}`]),
+    ...(t > 1 ? [`${p}/${t - 1}`] : [`${p + 1}/${t + 1}`]),
+    ...(p !== t && t > 0 ? [`${t}/${p}`] : []),
+    `${p + 1}/${t + 1}`,
+    `${p + 2}/${t}`,
   ];
 
   const dummySet = new Set<string>();
-  for (const v of variations) {
+  for (const v of shuffle(candidateVariations)) {
     if (v !== correctPT) dummySet.add(v);
     if (dummySet.size >= 3) break;
   }
 
+  if (dummySet.size < 3) return null;
+
   const options: QuizOption[] = shuffle([
-    { id: correctPT, label: `${correctPT} (Power / Toughness)`, isCorrect: true },
-    ...Array.from(dummySet).map(pt => ({ id: pt, label: `${pt} (Power / Toughness)`, isCorrect: false }))
+    { id: correctPT, label: correctPT, isCorrect: true },
+    ...Array.from(dummySet).map(pt => ({ id: pt, label: pt, isCorrect: false })),
   ]);
 
   return {
@@ -414,7 +676,7 @@ function generatePowerToughnessQuestion(cards: Card[]): QuizQuestion | null {
     type: 'multiple_choice',
     title: 'Base Power & Toughness Combat Sizing',
     prompt: `What are the base Power and Toughness of "${target.name}"?`,
-    tacticalContext: `Remembering creature stat lines is critical when planning attacks through blockers or sequencing burn spells (e.g. knowing if Shock kills it).`,
+    tacticalContext: `Remembering creature stat lines is critical when planning attacks, multi-blocks, and burn thresholds.`,
     card: target,
     obfuscation: {
       target: 'power_toughness',
@@ -427,34 +689,62 @@ function generatePowerToughnessQuestion(cards: Card[]): QuizQuestion | null {
   };
 }
 
-// 8. Archetype Strategy & Signpost Mechanics
-const ARCHETYPE_STRATEGIES: Record<string, string> = {
-  'Azorius (White/Blue)': 'Fliers, Blink & Draw-Go Tempo',
-  'Dimir (Blue/Black)': 'Flashback, Saboteur & Graveyard Threshold',
-  'Rakdos (Black/Red)': 'Sacrifice, Noncombat Damage & Aggro',
-  'Gruul (Red/Green)': '4+ Power Stompy & Trample Beatdown',
-  'Selesnya (Green/White)': 'Go-Wide Tokens, Mounts & +1/+1 Counters',
-  'Orzhov (White/Black)': 'Bleed, Life Gain/Loss & Aristocrats',
-  'Izzet (Blue/Red)': 'Instant & Sorcery Spellslinger / Velocity',
-  'Golgari (Black/Green)': 'Graveyard Recursion, Delirium & Pests',
-  'Boros (Red/White)': 'Aggro Attack Triggers, Equipment & Valiant',
-  'Simic (Green/Blue)': '5+ Mana Value Big Spells & Ramp',
-};
+// 8. Archetype Strategy & Signpost Mechanics (Set-Aware via wotcArchetypes.ts)
+const COLOR_AND_GUILD_WORDS_REGEX = /\b(Azorius|Dimir|Rakdos|Gruul|Selesnya|Orzhov|Izzet|Golgari|Boros|Simic|Silverquill|Prismari|Witherbloom|Lorehold|Quandrix|White|Blue|Black|Red|Green|WU|UB|BR|RG|GW|WB|UR|BG|RW|GU)\b[:\-\s•]*/gi;
 
-function generateArchetypeEngineQuestion(cards: Card[]): QuizQuestion | null {
-  const signposts = cards.filter(c => c.archetype_tag || (c.colors && c.colors.length === 2 && c.rarity === 'uncommon'));
+function sanitizeArchetypeOptionLabel(rawLabel: string): string {
+  const cleaned = rawLabel
+    .replace(COLOR_AND_GUILD_WORDS_REGEX, '')
+    .replace(/^[\s•\-–—:/]+|[\s•\-–—:/]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return cleaned || rawLabel.trim();
+}
+
+function generateArchetypeEngineQuestion(cards: Card[], setCode: string): QuizQuestion | null {
+  const setArchetypes = getWOTCArchetypesForSet(setCode, cards);
+  if (setArchetypes.length < 4) return null;
+
+  const matchArchetypeForCard = (card: Card) => {
+    const colors = card.colors || [];
+    if (colors.length !== 2) return null;
+    return setArchetypes.find(
+      arch => colors.includes(arch.colors[0] as MTGColor) && colors.includes(arch.colors[1] as MTGColor)
+    ) || null;
+  };
+
+  // Prefer 2-color uncommon signposts, falling back to any 2-color card in the set
+  let signposts = cards.filter(c => c.rarity === 'uncommon' && matchArchetypeForCard(c) !== null);
+  if (signposts.length === 0) {
+    signposts = cards.filter(c => matchArchetypeForCard(c) !== null);
+  }
   if (signposts.length === 0) return null;
 
   const target = signposts[Math.floor(Math.random() * signposts.length)];
-  const correctArchetype = target.archetype_tag || target.colors.join('/') + ' Archetype';
-  const correctStrategy = ARCHETYPE_STRATEGIES[correctArchetype] || '2-Color Archetype Signpost';
+  const matchedArch = matchArchetypeForCard(target);
+  if (!matchedArch) return null;
 
-  const otherStrategies = Object.values(ARCHETYPE_STRATEGIES).filter(s => s !== correctStrategy);
-  const dummyStrategies = getRandomElements(otherStrategies, 3);
+  const correctLabel = sanitizeArchetypeOptionLabel(matchedArch.headline || matchedArch.name);
+  if (!correctLabel) return null;
+
+  const distractorLabels: string[] = [];
+  const seenLabels = new Set<string>([correctLabel.toLowerCase()]);
+
+  for (const arch of shuffle(setArchetypes)) {
+    if (arch.code === matchedArch.code) continue;
+    const label = sanitizeArchetypeOptionLabel(arch.headline || arch.name);
+    if (label && !seenLabels.has(label.toLowerCase())) {
+      seenLabels.add(label.toLowerCase());
+      distractorLabels.push(label);
+      if (distractorLabels.length >= 3) break;
+    }
+  }
+
+  if (distractorLabels.length < 3) return null;
 
   const options: QuizOption[] = shuffle([
-    { id: correctStrategy, label: correctStrategy, isCorrect: true },
-    ...dummyStrategies.map(s => ({ id: s, label: s, isCorrect: false }))
+    { id: matchedArch.code, label: correctLabel, revealNote: `${matchedArch.guildName || matchedArch.code} (${matchedArch.code})`, isCorrect: true },
+    ...distractorLabels.map((lbl, idx) => ({ id: `arch_dist_${idx}_${lbl}`, label: lbl, isCorrect: false })),
   ]);
 
   return {
@@ -462,8 +752,8 @@ function generateArchetypeEngineQuestion(cards: Card[]): QuizQuestion | null {
     category: 'archetype_engine',
     type: 'multiple_choice',
     title: 'Draft Archetype Strategy',
-    prompt: `What 2-color draft archetype strategy does "${target.name}" support?`,
-    tacticalContext: `Knowing each archetype's core theme helps you draft matching enablers and payoffs.`,
+    prompt: `Which ${setCode.toUpperCase()} draft archetype theme does "${target.name}" anchor?`,
+    tacticalContext: `Knowing each signpost's core theme helps you read open lanes and draft synergistic enablers and payoffs.`,
     card: target,
     obfuscation: {
       target: 'oracle_text',
@@ -471,8 +761,8 @@ function generateArchetypeEngineQuestion(cards: Card[]): QuizQuestion | null {
       customOverlayText: 'Rules Text Concealed',
     },
     options,
-    correctAnswer: correctStrategy,
-    explanation: `"${target.name}" (${correctArchetype}) supports: "${correctStrategy}". Rules text: ${target.oracle_text || ''}`,
+    correctAnswer: matchedArch.code,
+    explanation: `"${target.name}" anchors ${matchedArch.guildName || matchedArch.code} (${matchedArch.headline || matchedArch.name}). Rules text: ${summarizeOracle(target.oracle_text, 150)}`,
   };
 }
 
@@ -482,41 +772,62 @@ function generateCardEvaluationQuestion(
   landsData: SeventeenLandsSetData | null,
   is17LandsEligible: boolean
 ): QuizQuestion | null {
-  // If set is unreleased or < 2 weeks old, or lacks authentic 17Lands telemetry, return null immediately
   if (!is17LandsEligible || !landsData || cards.length < 2) return null;
 
-  // Filter strictly to cards with authentic 17Lands telemetry
-  const validCards = cards.filter((c) => {
+  // Prefer cards with reliable 17Lands sample size
+  let validCards = cards.filter((c) => {
     const d = landsData.cards?.[c.name];
-    return d && (d.game_count || 0) > 0 && typeof d.win_rate === 'number';
+    return d && (d.game_count || 0) >= 200 && typeof d.win_rate === 'number';
   });
+  if (validCards.length < 2) {
+    validCards = cards.filter((c) => {
+      const d = landsData.cards?.[c.name];
+      return d && (d.game_count || 0) >= 50 && typeof d.win_rate === 'number';
+    });
+  }
+  if (validCards.length < 2) {
+    validCards = cards.filter((c) => {
+      const d = landsData.cards?.[c.name];
+      return d && (d.game_count || 0) > 0 && typeof d.win_rate === 'number';
+    });
+  }
   if (validCards.length < 2) return null;
 
-  const sample = getRandomElements(validCards, Math.min(12, validCards.length));
-  let cardA: Card | null = null;
-  let cardB: Card | null = null;
-  let ratingA = 0;
-  let ratingB = 0;
+  const sample = getRandomElements(validCards, Math.min(20, validCards.length));
 
-  for (let i = 0; i < sample.length; i++) {
-    for (let j = i + 1; j < sample.length; j++) {
-      const c1 = sample[i];
-      const c2 = sample[j];
-      const r1 = landsData.cards[c1.name]?.win_rate;
-      const r2 = landsData.cards[c2.name]?.win_rate;
+  const findPair = (minGap: number, maxRarityDiff: number): [Card, Card] | null => {
+    for (let i = 0; i < sample.length; i++) {
+      for (let j = i + 1; j < sample.length; j++) {
+        const c1 = sample[i];
+        const c2 = sample[j];
+        const r1 = landsData.cards[c1.name]?.win_rate;
+        const r2 = landsData.cards[c2.name]?.win_rate;
+        const rarityDiff = Math.abs((RARITY_ORDER[c1.rarity] ?? 0) - (RARITY_ORDER[c2.rarity] ?? 0));
 
-      if (typeof r1 === 'number' && typeof r2 === 'number' && Math.abs(r1 - r2) >= 0.02) {
-        cardA = c1;
-        cardB = c2;
-        ratingA = r1;
-        ratingB = r2;
-        break;
+        if (
+          typeof r1 === 'number' &&
+          typeof r2 === 'number' &&
+          Math.abs(r1 - r2) >= minGap &&
+          rarityDiff <= maxRarityDiff
+        ) {
+          return [c1, c2];
+        }
       }
     }
-    if (cardA && cardB) break;
-  }
+    return null;
+  };
 
-  if (!cardA || !cardB) return null;
+  // Prefer same-rarity duels with >= 2.5% WR gap, relaxing gracefully if needed
+  const pair =
+    findPair(0.025, 0) ||
+    findPair(0.025, 1) ||
+    findPair(0.020, 3);
+
+  if (!pair) return null;
+
+  const [cardA, cardB] = pair;
+  const ratingA = landsData.cards[cardA.name].win_rate;
+  const ratingB = landsData.cards[cardB.name].win_rate;
 
   const aIsBetter = ratingA >= ratingB;
   const bestCard = aIsBetter ? cardA : cardB;
@@ -524,8 +835,8 @@ function generateCardEvaluationQuestion(
   const wrB = (ratingB * 100).toFixed(1);
 
   const options: QuizOption[] = [
-    { id: cardA.id, label: cardA.name, manaCost: cardA.mana_cost, isCorrect: aIsBetter },
-    { id: cardB.id, label: cardB.name, manaCost: cardB.mana_cost, isCorrect: !aIsBetter },
+    { id: cardA.id, label: cardA.name, manaCost: cardA.mana_cost, revealNote: `${wrA}% GIH WR`, isCorrect: aIsBetter },
+    { id: cardB.id, label: cardB.name, manaCost: cardB.mana_cost, revealNote: `${wrB}% GIH WR`, isCorrect: !aIsBetter },
   ];
 
   return {
@@ -533,8 +844,8 @@ function generateCardEvaluationQuestion(
     category: 'card_evaluation',
     type: 'head_to_head',
     title: '17Lands Head-to-Head Card Power Duel',
-    prompt: `Between these two cards in Limited, which one achieves a higher Game-In-Hand Win Rate (GIH WR) according to 17Lands?`,
-    tacticalContext: `Comparing perceived card power against 17Lands win rates helps identify overhyped cards.`,
+    prompt: `Between these two cards in Limited, which one achieves a higher Game-In-Hand Win Rate (GIH WR) on 17Lands?`,
+    tacticalContext: `Testing your intuition against 17Lands win rates sharpens card evaluation across close picks.`,
     card: cardA,
     comparisonCard: cardB,
     obfuscation: {
@@ -552,7 +863,6 @@ function generateRemovalToPlayAroundQuestion(cards: Card[]): QuizQuestion | null
   const threats = getSetThreatCards(cards);
   if (threats.length === 0) return null;
 
-  // Filter for removal/interaction spells
   const removalThreats = threats.filter((t) =>
     t.card.is_removal ||
     t.classification.mechanism === 'Burn' ||
@@ -567,46 +877,75 @@ function generateRemovalToPlayAroundQuestion(cards: Card[]): QuizQuestion | null
   );
 
   const pool = removalThreats.length > 0 ? removalThreats : threats;
-  const instantThreats = pool.filter((t) => t.classification.isInstantOrFlash);
+  const instantThreats = pool.filter((t) => t.classification.isInstantOrFlash && Boolean(t.card.mana_cost));
+  const instantThreatIds = new Set(instantThreats.map(t => t.card.id));
 
   // 60% of the time, drill Open Mana Instant-Speed Blowout Anticipation if instant threats exist
-  if (instantThreats.length >= 1 && Math.random() < 0.6) {
+  if (instantThreats.length >= 1 && cards.length >= 4 && Math.random() < 0.6) {
     const target = instantThreats[Math.floor(Math.random() * instantThreats.length)];
-    const manaHint = target.card.mana_cost || 'Open Mana';
+    const manaHint = target.card.mana_cost || '';
 
-    // Distractors: prefer sorcery-speed removal in the set or cards with higher CMC / different color
-    const otherCards = cards.filter((c) => c.id !== target.card.id);
-    const sorceryRemoval = otherCards.filter((c) =>
-      c.type_line?.toLowerCase().includes('sorcery') && (c.is_removal || c.oracle_text?.toLowerCase().includes('destroy') || c.oracle_text?.toLowerCase().includes('damage'))
+    // Exclude any OTHER instant-speed removal/interaction castable with the same open mana
+    const isValidDistractor = (c: Card) => {
+      if (c.id === target.card.id || c.is_land) return false;
+      const isLiveInstantThreat =
+        (instantThreatIds.has(c.id) || c.is_instant_speed) &&
+        canBeCastWithOpenMana(c.mana_cost, manaHint);
+      return !isLiveInstantThreat;
+    };
+
+    const sameColorSorceryRemoval = cards.filter(c =>
+      isValidDistractor(c) &&
+      sharesColor(c, target.card) &&
+      (c.type_line || '').toLowerCase().includes('sorcery') &&
+      (c.is_removal || /destroy|exile|damage|-\d+\/-\d+/i.test(c.oracle_text || ''))
     );
-    const distractorCandidates = sorceryRemoval.length >= 2 ? sorceryRemoval : otherCards;
-    const distractors = getRandomElements(distractorCandidates, Math.min(3, otherCards.length));
+    const sameColorOther = cards.filter(c => isValidDistractor(c) && sharesColor(c, target.card));
+    const anyOther = cards.filter(c => isValidDistractor(c));
 
-    const options: QuizOption[] = shuffle([
-      {
-        id: target.card.id,
-        label: `${target.card.name} ${target.card.mana_cost || ''}`,
-        description: `Instant: ${target.classification.shortSummary}`,
-        manaCost: target.card.mana_cost,
-        isCorrect: true,
-      },
-      ...distractors.map((d) => ({
-        id: d.id,
-        label: `${d.name} ${d.mana_cost || ''}`,
-        description: `${d.type_line?.includes('Sorcery') ? 'Sorcery: ' : ''}${d.oracle_text?.slice(0, 60) || ''}...`,
-        manaCost: d.mana_cost,
-        isCorrect: false,
-      })),
-    ]);
+    const pickedIds = new Set<string>([target.card.id]);
+    const distractors: Card[] = [];
+    for (const bucket of [sameColorSorceryRemoval, sameColorOther, anyOther]) {
+      for (const c of shuffle(bucket)) {
+        if (!pickedIds.has(c.id)) {
+          pickedIds.add(c.id);
+          distractors.push(c);
+          if (distractors.length >= 3) break;
+        }
+      }
+      if (distractors.length >= 3) break;
+    }
+
+    if (distractors.length < 3) return null;
+
+    const choices = shuffle([target.card, ...distractors]);
+    const options: QuizOption[] = choices.map((c) => {
+      const isTarget = c.id === target.card.id;
+      const isInstant = Boolean(
+        isTarget ||
+        instantThreatIds.has(c.id) ||
+        (c.type_line || '').toLowerCase().includes('instant') ||
+        (c.keywords || []).includes('Flash')
+      );
+      const summary = isTarget ? target.classification.shortSummary : summarizeOracle(c.oracle_text, 64);
+      return {
+        id: c.id,
+        label: c.name,
+        // ZERO "Instant:" / "Sorcery:" prefixes, ZERO mana costs, ZERO oracle text before answering!
+        revealNote: `${c.mana_cost || 'N/A'} • ${isInstant ? 'Instant-speed' : (c.type_line || 'Sorcery').split('—')[0].trim()} — ${summary}`,
+        isCorrect: isTarget,
+      };
+    });
 
     return {
       id: `removal_blowout_${target.card.id}_${Date.now()}_${Math.random()}`,
       category: 'removal_to_play_around',
       type: 'multiple_choice',
       title: 'Removal to Play Around (Open Mana Threat)',
-      prompt: `Your opponent passes the turn with ${manaHint} untapped as you declare your attack. Which instant-speed removal spell can blow you out?`,
-      tacticalContext: `Walking your creatures or combat tricks directly into opponent open mana is the #1 way to lose games in Limited. Always identify what instant removal is live.`,
+      prompt: `Your opponent passes with ${manaHint} untapped as you declare your attack. Which card from this set is an instant-speed removal spell they can cast right now?`,
+      tacticalContext: `Walking creatures or aura/pump spells into live instant-speed removal is the fastest way to suffer a 2-for-1 blowout.`,
       card: target.card,
+      hideCardBeforeAnswer: true,
       obfuscation: {
         target: 'name_and_cost',
         style: 'blur',
@@ -614,24 +953,32 @@ function generateRemovalToPlayAroundQuestion(cards: Card[]): QuizQuestion | null
       },
       options,
       correctAnswer: target.card.id,
-      explanation: `${target.card.name} costs ${target.card.mana_cost} and is an Instant (${target.classification.shortSummary}). Running into it without a plan or protection gives opponent a massive 2-for-1 blowout.`,
+      explanation: `${target.card.name} costs ${target.card.mana_cost} and operates at instant speed (${target.classification.shortSummary}).`,
       manaFilterHint: target.card.mana_cost,
     };
   }
 
-  // 40% of the time, drill Timing & Speed: Is this card Instant or Sorcery speed?
-  const target = pool[Math.floor(Math.random() * pool.length)];
+  // 40% of the time, drill Timing & Speed (mask BOTH type line and rules text so Flash / Instant text can't leak!)
+  const timingPool = pool.filter((t) => {
+    const tl = (t.card.type_line || '').toLowerCase();
+    return !(tl.includes('instant') && tl.includes('sorcery'));
+  });
+  if (timingPool.length === 0) return null;
+
+  const target = timingPool[Math.floor(Math.random() * timingPool.length)];
   const isInstant = target.classification.isInstantOrFlash;
 
   const options: QuizOption[] = [
     {
       id: 'instant',
-      label: 'Instant Speed (Can be cast on your turn / during combat to disrupt attacks)',
+      label: 'Instant Speed',
+      description: 'Can be cast on your turn / during combat to disrupt attacks',
       isCorrect: isInstant,
     },
     {
       id: 'sorcery',
-      label: 'Sorcery Speed (Only castable on opponent’s own main phase, cannot disrupt combat)',
+      label: 'Sorcery Speed',
+      description: 'Only castable on opponent’s main phase — cannot disrupt combat',
       isCorrect: !isInstant,
     },
   ];
@@ -641,20 +988,20 @@ function generateRemovalToPlayAroundQuestion(cards: Card[]): QuizQuestion | null
     category: 'removal_to_play_around',
     type: 'multiple_choice',
     title: 'Removal to Play Around (Speed & Timing)',
-    prompt: `Opponent has "${target.card.name}" (${target.card.mana_cost || 'N/A'}) in hand with untapped lands. Can they cast this on YOUR turn to disrupt your attacks, or is it Sorcery speed?`,
-    tacticalContext: `Knowing whether removal is Instant vs. Sorcery dictates whether you can safely attack, play pump spells, or develop your board with confidence.`,
+    prompt: `Your opponent has "${target.card.name}" (${target.card.mana_cost || 'N/A'}) in hand with open mana. Can they cast it on YOUR turn during combat, or is it Sorcery speed?`,
+    tacticalContext: `Knowing whether key removal is Instant or Sorcery speed dictates when you can safely attack or deploy combat tricks.`,
     card: target.card,
     obfuscation: {
-      target: 'type_line',
+      target: 'type_and_text',
       style: 'blur',
-      customOverlayText: 'Card Speed Concealed',
+      customOverlayText: 'Speed & Rules Concealed',
     },
     options,
     correctAnswer: isInstant ? 'instant' : 'sorcery',
-    explanation: `${target.card.name} is a ${target.card.type_line} (${target.card.mana_cost || ''}). ${target.classification.shortSummary}. ${
+    explanation: `${target.card.name} is a ${target.card.type_line} (${target.card.mana_cost || 'N/A'}). ${target.classification.shortSummary}. ${
       isInstant
-        ? 'Because it is Instant speed, you must play around it during combat.'
-        : 'Because it is Sorcery speed, you do NOT have to worry about it blowing you out mid-combat.'
+        ? 'Because it operates at instant speed, you must play around it during combat.'
+        : 'Because it is sorcery speed, you do NOT have to worry about it blowing you out mid-combat.'
     }`,
   };
 }
@@ -702,7 +1049,7 @@ export function generateQuiz(
     instant_speed: () => generateInstantSpeedQuestion(cardPool),
     mana_cost_and_splash: () => generateManaCostAndSplashQuestion(cardPool),
     power_toughness: () => generatePowerToughnessQuestion(cardPool),
-    archetype_engine: () => generateArchetypeEngineQuestion(cardPool),
+    archetype_engine: () => generateArchetypeEngineQuestion(cardPool, setCodeUpper),
     removal_to_play_around: () => generateRemovalToPlayAroundQuestion(cardPool),
     card_evaluation: () => generateCardEvaluationQuestion(cardPool, landsData, is17LandsEligible),
   };
@@ -727,7 +1074,7 @@ export function generateQuiz(
   const targetCount = settings.questionCount > 0 ? settings.questionCount : Math.min(30, cardPool.length);
 
   let attempts = 0;
-  while (questions.length < targetCount && attempts < targetCount * 8) {
+  while (questions.length < targetCount && attempts < targetCount * 10) {
     attempts++;
     const cat = activeCategories[Math.floor(Math.random() * activeCategories.length)];
     const gen = generators[cat];

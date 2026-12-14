@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Card, CardObfuscationConfig, MTGColor } from '../types/mtg';
 import { RotateCw, Sparkles, EyeOff } from 'lucide-react';
 import { CardImage } from './UI/CardImage';
@@ -209,6 +209,11 @@ export const CardObfuscator: React.FC<CardObfuscatorProps> = ({
 }) => {
   const [faceIndex, setFaceIndex] = useState<number>(0);
 
+  // Reset DFC flip state whenever the displayed card changes
+  useEffect(() => {
+    setFaceIndex(0);
+  }, [card?.id]);
+
   if (!card) return null;
 
   // Only true double-faced cards (Transform, Modal DFC) with separate front & back images can be flipped
@@ -281,6 +286,10 @@ export const CardObfuscator: React.FC<CardObfuscatorProps> = ({
       case 'oracle_text':
         positionStyles = 'top-[62.0%] left-[4.5%] right-[4.5%] w-[91%] bottom-[7.5%] h-[30.5%] rounded-md';
         label = obfuscation.customOverlayText || '??? [Rules & Ability Text Concealed]';
+        break;
+      case 'type_and_text':
+        positionStyles = 'top-[54.6%] left-[3.5%] right-[3.5%] w-[93%] h-[38.0%] rounded-md';
+        label = obfuscation.customOverlayText || '??? [Type & Rules Concealed]';
         break;
       case 'power_toughness':
         positionStyles = 'bottom-[2.8%] right-[3.8%] w-[25%] h-[7.2%] rounded-sm';
@@ -421,8 +430,8 @@ export const CardObfuscator: React.FC<CardObfuscatorProps> = ({
           </div>
         )}
 
-        {/* Dual Face Flip Control Button (Only for actual two-sided transform/modal cards) */}
-        {isTransformCard && (
+        {/* Dual Face Flip Control Button (Disabled while card is actively masked) */}
+        {isTransformCard && !isMasked && (
           <button
             type="button"
             onClick={(e) => {

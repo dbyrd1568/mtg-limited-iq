@@ -197,6 +197,7 @@ export type ObfuscationTarget =
   | 'mana_cost'
   | 'type_line'
   | 'oracle_text'
+  | 'type_and_text'
   | 'power_toughness'
   | 'name_and_cost'
   | 'art_only';
@@ -229,6 +230,7 @@ export interface QuizOption {
   id: string;
   label: string;
   description?: string;
+  revealNote?: string; // Shown ONLY after answer submission (e.g. 17Lands WR%, mana cost, speed)
   manaCost?: string;
   cardImageUri?: string;
   isCorrect: boolean;
@@ -243,7 +245,8 @@ export interface QuizQuestion {
   tacticalContext: string; // Strategic Limited context (why knowing this wins drafts)
   card: Card;
   comparisonCard?: Card;
-  packCards?: Card[]; // For P1P1 simulation
+  packCards?: Card[]; // For 4-card P1P1 and Quadrant Theory grids
+  hideCardBeforeAnswer?: boolean; // Conceals the answer card completely until submitted (open-mana drills)
   activeFaceIndex?: number;
   obfuscation: CardObfuscationConfig;
   options: QuizOption[];

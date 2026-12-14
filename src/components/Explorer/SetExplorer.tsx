@@ -497,9 +497,16 @@ export const SetExplorer: React.FC<SetExplorerProps> = ({
           <div className="flex items-center gap-2 flex-wrap">
             <SetBadge setCode={currentSetCode} />
             <span className="text-xs text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-violet-950/60 px-2.5 py-0.5 rounded-lg border border-slate-200 dark:border-violet-500/30 font-mono font-semibold">
-              {getSetDraftStatus(currentSetCode) === 'upcoming' || (currentSet?.total_cards && cards.length < currentSet.total_cards)
-                ? `${cards.length} / ${currentSet?.total_cards || currentSet?.card_count || 280} Previewed Cards`
-                : `${cards.length} Total Cards`}
+              {(() => {
+                const plannedTotal = currentSet?.total_cards || currentSet?.card_count;
+                const isUpcoming = getSetDraftStatus(currentSetCode) === 'upcoming';
+                if (isUpcoming || (plannedTotal && plannedTotal >= 100 && cards.length < plannedTotal)) {
+                  return plannedTotal && plannedTotal >= 100
+                    ? `${cards.length} / ~${plannedTotal} Previewed Cards`
+                    : `${cards.length} Previewed Cards`;
+                }
+                return `${cards.length} Total Cards`;
+              })()}
             </span>
             <span className="text-xs text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-[#17181c] px-2.5 py-0.5 rounded-lg border border-slate-200 dark:border-slate-800 font-mono">
               {ratedCountInSet} Graded

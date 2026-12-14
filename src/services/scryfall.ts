@@ -574,7 +574,13 @@ export async function syncSetReleaseSchedules(): Promise<void> {
             pop.card_count = sched.card_count;
             pop.total_cards = sched.card_count;
           }
-          if (sched.preview_count !== undefined && sched.preview_count !== null) {
+          const effRelease = pop.arena_released_at || pop.released_at || sched.arena_released_at || sched.released_at;
+          const isReleasedSet = effRelease
+            ? new Date(effRelease.includes('T') ? effRelease : `${effRelease}T00:00:00Z`).getTime() <= Date.now()
+            : true;
+          if (isReleasedSet) {
+            pop.preview_count = undefined;
+          } else if (sched.preview_count !== undefined && sched.preview_count !== null) {
             pop.preview_count = sched.preview_count;
           }
         } else {
@@ -600,13 +606,74 @@ export async function syncSetReleaseSchedules(): Promise<void> {
   }
 }
 
+/**
+ * Fetches the exact deduplicated unique card count (excluding alternate-art/showcase/borderless variants,
+ * art series, and tokens) for an upcoming/preview set from Scryfall.
+ */
+async function fetchUniqueSpoilerCount(setCode: string): Promise<number | undefined> {
+  try {
+    const query = encodeURIComponent(`set:${setCode.toLowerCase()} -layout:art_series -t:token`);
+    const res = await fetch(`${SCRYFALL_API_BASE}/cards/search?q=${query}&unique=cards`, {
+      headers: {
+        'User-Agent': 'MTGLimitedIQ/2.0 (https://mtg-limited-iq.com)',
+        Accept: 'application/json',
+      },
+    });
+    if (res.status === 404) return 0;
+    if (!res.ok) return undefined;
+    const data = await res.json();
+    return typeof data.total_cards === 'number' ? data.total_cards : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function fetchAllSets(options?: { forceRefresh?: boolean }): Promise<SetInfo[]> {
   try {
     // Sync live schedules in the background/inline so POPULAR_LIMITED_SETS has fresh dates
     await syncSetReleaseSchedules();
 
+    const applyUpcomingUniquePreviewCounts = async (sets: SetInfo[]): Promise<SetInfo[]> => {
+      const now = Date.now();
+      const upcomingSets = sets.filter((s) => {
+        const eff = s.arena_released_at || s.released_at;
+        if (!eff) return false;
+        const t = new Date(eff.includes('T') ? eff : `${eff}T00:00:00Z`).getTime();
+        return t > now;
+      });
+
+      if (upcomingSets.length === 0) return sets;
+
+      await Promise.all(
+        upcomingSets.map(async (s) => {
+          const upper = s.code.toUpperCase();
+          // Resolve live unique spoiler count from Scryfall unique=cards (never raw variant count!)
+          const liveUnique = await fetchUniqueSpoilerCount(upper);
+          if (typeof liveUnique === 'number') {
+            s.preview_count = liveUnique;
+            const pop = POPULAR_LIMITED_SETS.find((p) => p.code.toUpperCase() === upper);
+            if (pop) pop.preview_count = liveUnique;
+            return;
+          }
+          // Fallback to locally cached deduplicated cards in IndexedDB if offline
+          if (s.preview_count === undefined && typeof indexedDB !== 'undefined') {
+            try {
+              const cached = await get<Card[]>(`scryfall_cards_${upper}_v10`);
+              if (cached && cached.length > 0) {
+                s.preview_count = deduplicateCards(cached).length;
+              }
+            } catch {
+              // Ignore IDB read errors
+            }
+          }
+        })
+      );
+
+      return sets;
+    };
+
     if (!options?.forceRefresh && typeof indexedDB !== 'undefined') {
-      const cachedSets = await get<SetInfo[]>('scryfall_all_sets_v9');
+      const cachedSets = await get<SetInfo[]>('scryfall_all_sets_v11');
       if (cachedSets && cachedSets.length > 0) {
         // Re-overlay fresh schedules onto cached sets
         POPULAR_LIMITED_SETS.forEach((pop) => {
@@ -629,6 +696,8 @@ export async function fetchAllSets(options?: { forceRefresh?: boolean }): Promis
             });
           }
         });
+        await applyUpcomingUniquePreviewCounts(cachedSets);
+        set('scryfall_all_sets_v11', cachedSets).catch(() => {});
         return cachedSets;
       }
     }
@@ -665,17 +734,16 @@ export async function fetchAllSets(options?: { forceRefresh?: boolean }): Promis
         const isUpcoming = releaseTime > Date.now();
         const isActiveDraft = isReleased && daysSinceRelease <= 75;
         const has17L = isReleased;
-        const totalCards = popMatch?.total_cards || popMatch?.card_count || s.card_count;
-        let previewCount = popMatch?.preview_count;
-        if (previewCount === undefined && isUpcoming) {
-          previewCount = typeof s.card_count === 'number' && s.card_count < totalCards ? s.card_count : 0;
-        }
+        // For upcoming sets not in POPULAR_LIMITED_SETS, do NOT treat Scryfall's partial spoiler variant count (<100) as full set size
+        const plannedTotal = popMatch?.total_cards || popMatch?.card_count || (isUpcoming && s.card_count < 100 ? undefined : s.card_count);
+        // Never fall back to Scryfall /sets s.card_count for preview_count (it includes alternate-art/showcase/borderless variants)
+        const previewCount: number | undefined = isUpcoming ? popMatch?.preview_count : undefined;
 
         return {
           code: s.code.toUpperCase(),
           name: s.name,
-          card_count: totalCards,
-          total_cards: totalCards,
+          card_count: plannedTotal || 0,
+          total_cards: plannedTotal,
           preview_count: previewCount,
           released_at: s.released_at,
           arena_released_at: popMatch?.arena_released_at || (s.released_at ? computeArenaReleaseDate(s.released_at) : undefined),
@@ -712,8 +780,10 @@ export async function fetchAllSets(options?: { forceRefresh?: boolean }): Promis
       }
     });
 
+    await applyUpcomingUniquePreviewCounts(merged);
+
     if (typeof indexedDB !== 'undefined') {
-      await set('scryfall_all_sets_v9', merged);
+      await set('scryfall_all_sets_v11', merged);
     }
     return merged;
   } catch (err) {

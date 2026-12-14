@@ -213,12 +213,29 @@ export const QuizSummary: React.FC<QuizSummaryProps> = ({
                 {/* Expanded Card Details & Explanation */}
                 {isExpanded && (
                   <div className="p-3 sm:p-6 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#17181c]/90 grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-6 items-start">
-                    <div className="md:col-span-4 flex justify-center w-full">
-                      <CardObfuscator
-                        card={q.card}
-                        obfuscation={{ target: 'none', style: 'blur', isRevealed: true }}
-                        size="sm"
-                      />
+                    <div className="md:col-span-4 flex flex-col items-center gap-3 w-full">
+                      {q.comparisonCard ? (
+                        <div className="grid grid-cols-2 gap-2 w-full">
+                          <CardObfuscator
+                            card={q.card}
+                            obfuscation={{ target: 'none', style: 'blur', isRevealed: true }}
+                            size="sm"
+                            showSublabel={false}
+                          />
+                          <CardObfuscator
+                            card={q.comparisonCard}
+                            obfuscation={{ target: 'none', style: 'blur', isRevealed: true }}
+                            size="sm"
+                            showSublabel={false}
+                          />
+                        </div>
+                      ) : (
+                        <CardObfuscator
+                          card={q.card}
+                          obfuscation={{ target: 'none', style: 'blur', isRevealed: true }}
+                          size="sm"
+                        />
+                      )}
                     </div>
                     <div className="md:col-span-8 space-y-3">
                       <div>
@@ -228,6 +245,29 @@ export const QuizSummary: React.FC<QuizSummaryProps> = ({
                         <p className="text-xs text-slate-700 dark:text-slate-200 mt-1 leading-relaxed">{q.explanation}</p>
                       </div>
 
+                      {q.options && q.options.some(o => o.revealNote) && (
+                        <div className="p-3 rounded-2xl bg-white dark:bg-[#121316] border border-slate-200 dark:border-slate-800 space-y-1.5">
+                          <div className="text-[11px] font-bold text-violet-700 dark:text-violet-300 uppercase">Options Breakdown</div>
+                          <ul className="space-y-1 text-xs">
+                            {q.options.map((opt) => (
+                              <li
+                                key={opt.id}
+                                className={`flex items-center justify-between gap-2 ${
+                                  opt.isCorrect
+                                    ? 'font-bold text-emerald-700 dark:text-emerald-300'
+                                    : 'text-slate-600 dark:text-slate-400'
+                                }`}
+                              >
+                                <span className="truncate">{opt.isCorrect ? '✓ ' : ''}{opt.label}</span>
+                                {opt.revealNote && (
+                                  <span className="font-mono text-[11px] shrink-0">{opt.revealNote}</span>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
                       <div className="p-3.5 rounded-2xl bg-white dark:bg-[#121316] border border-slate-200 dark:border-slate-800 space-y-1">
                         <div className="text-[11px] font-bold text-violet-700 dark:text-violet-300 uppercase">Oracle Rules Text</div>
                         <p className="text-xs text-slate-700 dark:text-slate-200 font-sans leading-relaxed">
@@ -235,9 +275,9 @@ export const QuizSummary: React.FC<QuizSummaryProps> = ({
                         </p>
                       </div>
 
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-4">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-4 flex-wrap">
                         <span>Type: <strong className="text-slate-800 dark:text-white">{q.card.type_line}</strong></span>
-                        {q.card.power && (
+                        {q.card.power !== undefined && q.card.toughness !== undefined && (
                           <span>P/T: <strong className="text-violet-700 dark:text-cyan-300">{q.card.power}/{q.card.toughness}</strong></span>
                         )}
                         <span>Rarity: <strong className="text-amber-600 dark:text-amber-300 capitalize">{q.card.rarity}</strong></span>

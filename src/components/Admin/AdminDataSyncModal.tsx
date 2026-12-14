@@ -242,9 +242,11 @@ export const AdminDataSyncModal: React.FC<AdminDataSyncModalProps> = ({
                     </option>
                     {availableSets.map((s) => {
                       const total = s.total_cards || s.card_count;
-                      const countLabel = s.preview_count !== undefined && s.preview_count < total
-                        ? `${s.preview_count} / ${total} cards`
-                        : s.card_count ? `${s.card_count} cards` : '';
+                      const countLabel = s.preview_count !== undefined
+                        ? (total && total >= 100 && s.preview_count < total
+                            ? `${s.preview_count} / ~${total} previewed`
+                            : `${s.preview_count} previewed`)
+                        : total ? `${total} cards` : '';
                       return (
                         <option key={s.code} value={s.code}>
                           {s.name} ({s.code.toUpperCase()}) {countLabel ? `— ${countLabel}` : ''}

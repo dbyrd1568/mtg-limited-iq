@@ -74,7 +74,7 @@ export const SetSelectorModal: React.FC<SetSelectorModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-6 bg-slate-950/70 dark:bg-[#090a0d]/90 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full h-full sm:w-[96vw] sm:max-w-5xl bg-white dark:bg-[#121316] border-0 sm:border border-slate-200 dark:border-slate-800/80 rounded-none sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col sm:max-h-[90vh]">
+      <div className="relative w-full h-full sm:w-[96vw] sm:max-w-5xl bg-white dark:bg-[#121316] border-0 sm:border border-slate-200 dark:border-slate-800/80 rounded-none sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col sm:max-h-[90dvh]">
         {/* Header */}
         <div className="flex items-center justify-between px-3.5 sm:px-6 pt-safe pb-2.5 sm:py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#17181c] shrink-0">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
@@ -203,18 +203,33 @@ export const SetSelectorModal: React.FC<SetSelectorModalProps> = ({
                           </span>
                           <span>•</span>
                           {(() => {
-                            const isUpcoming = getSetDraftStatus(set.code) === 'upcoming';
+                            const isUpcoming = getSetDraftStatus(set) === 'upcoming';
                             const totalSetCount = set.total_cards || set.card_count;
-                            const isPreview = isUpcoming || (set.preview_count !== undefined && set.preview_count < totalSetCount);
-                            const previewCount = set.preview_count !== undefined ? set.preview_count : (isUpcoming ? 0 : totalSetCount);
+                            const hasKnownFullSetSize = Boolean(totalSetCount && totalSetCount >= 100);
 
-                            if (isPreview) {
+                            if (isUpcoming) {
+                              if (set.preview_count === undefined) {
+                                return (
+                                  <span
+                                    className="font-mono text-amber-600 dark:text-amber-400 font-semibold"
+                                    title={hasKnownFullSetSize ? `Upcoming set (~${totalSetCount} planned cards)` : 'Upcoming preview set'}
+                                  >
+                                    {hasKnownFullSetSize ? `Preview (~${totalSetCount} planned)` : 'Preview Season'}
+                                  </span>
+                                );
+                              }
                               return (
                                 <span
                                   className="font-mono text-amber-600 dark:text-amber-400 font-semibold"
-                                  title={`${previewCount} cards available for preview out of ${totalSetCount} cards in set`}
+                                  title={
+                                    hasKnownFullSetSize
+                                      ? `${set.preview_count} unique cards previewed so far out of ~${totalSetCount} planned cards (excludes alternate-art variants)`
+                                      : `${set.preview_count} unique cards previewed so far (excludes alternate-art variants)`
+                                  }
                                 >
-                                  {previewCount} / {totalSetCount} cards
+                                  {hasKnownFullSetSize
+                                    ? `${set.preview_count} / ~${totalSetCount} previewed`
+                                    : `${set.preview_count} cards previewed`}
                                 </span>
                               );
                             }

@@ -414,20 +414,22 @@ const AppContent: React.FC = () => {
         const isSetUpcoming = getSetDraftStatus(set.code) === 'upcoming';
         setCurrentSet((prev) => {
           if (!prev || prev.code.toUpperCase() !== set.code.toUpperCase()) return prev;
-          const total = prev.total_cards || prev.card_count;
+          const plannedTotal = prev.total_cards || (prev.card_count >= 100 ? prev.card_count : undefined);
           if (isSetUpcoming) {
-            return { ...prev, total_cards: total, preview_count: dedupedFetched.length };
+            return { ...prev, total_cards: plannedTotal, preview_count: dedupedFetched.length };
           }
+          const total = plannedTotal || dedupedFetched.length;
           if (prev.card_count === dedupedFetched.length && prev.total_cards === total) return prev;
           return { ...prev, total_cards: total, card_count: dedupedFetched.length };
         });
         setAllSets((prev) => {
           return prev.map((s) => {
             if (s.code.toUpperCase() !== set.code.toUpperCase()) return s;
-            const total = s.total_cards || s.card_count;
+            const plannedTotal = s.total_cards || (s.card_count >= 100 ? s.card_count : undefined);
             if (isSetUpcoming) {
-              return { ...s, total_cards: total, preview_count: dedupedFetched.length };
+              return { ...s, total_cards: plannedTotal, preview_count: dedupedFetched.length };
             }
+            const total = plannedTotal || dedupedFetched.length;
             return { ...s, total_cards: total, card_count: dedupedFetched.length };
           });
         });
@@ -829,7 +831,7 @@ const AppContent: React.FC = () => {
                 ) : (
                   <div className="max-w-[1440px] mx-auto pb-4 px-2.5 sm:px-6 space-y-3.5 sm:space-y-4 animate-in fade-in duration-200">
                     {/* UNIFIED TOP-DOCKED CONTROL BAR (Matching Grading Hub layout) */}
-                    <div className="sticky top-14 sm:top-16 z-30 -mx-2.5 sm:-mx-6 px-2.5 sm:px-6 py-2 sm:py-2.5 bg-slate-100/95 dark:bg-[#090a0d]/95 backdrop-blur-md border-b border-slate-200/60 dark:border-slate-800/60 transition-colors">
+                    <div className="sticky top-under-header z-30 -mx-2.5 sm:-mx-6 px-2.5 sm:px-6 py-2 sm:py-2.5 bg-slate-100/95 dark:bg-[#090a0d]/95 backdrop-blur-md border-b border-slate-200/60 dark:border-slate-800/60 transition-colors">
                       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-1.5 sm:gap-2 p-1.5 sm:p-2 rounded-2xl bg-white dark:bg-[#121316] border border-slate-200 dark:border-slate-800/80 shadow-xs">
                         {/* Left: Sub-tabs pill container */}
                         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
