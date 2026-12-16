@@ -1197,7 +1197,7 @@ export const DraftDrillsHub: React.FC<DraftDrillsHubProps> = ({
                       Full 3-Pack Bot Draft — {currentSet.name}
                     </h3>
                     <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-                      Draft 3 Play Boosters (42 picks) at an 8-seat table against 7 lane-committed bots.
+                      Draft 3 Play Boosters (42 picks) at an 8-seat table against 7 bots calibrated to 17Lands ALSA pick order and lane commitment.
                       Packs pass <strong>Left → Right → Left</strong> with real wheeling, and every pick is graded against{' '}
                       <strong>{getBenchmarkLabel(ctx.resolvedSource)}</strong> plus your live color lane, splashability, and curve.
                     </p>

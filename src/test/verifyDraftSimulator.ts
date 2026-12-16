@@ -8,7 +8,9 @@ import {
   UserCardEvaluation,
 } from '../types/mtg';
 import {
+  botChooseCard,
   createDraftBenchmarkContext,
+  createDraftBot,
   createFullDraftSession,
   formatPoolForMTGA,
   generateMidDraftScenario,
@@ -866,6 +868,91 @@ test('7. URL parameter normalization routes draft aliases to quiz/draft', () => 
   const parsed = parseAppUrlParams('?tab=quiz&subtab=draft');
   assert.equal(parsed.tab, 'quiz');
   assert.equal(parsed.quiz_subtab, 'draft');
+});
+
+test('8. Opponent bots follow 17Lands ALSA pick order so rares are not routinely passed past P1P4–P1P8', () => {
+  // Low-WR but P1P1-ALSA rare (e.g. iconic flagship/mythic) must beat a higher-WR uncommon with later ALSA
+  const iconicRare = makeCard({
+    id: 'alsa-r1',
+    name: 'Synth Iconic Rare',
+    rarity: 'mythic',
+    mana_cost: '{2}{U}{R}',
+    cmc: 4,
+    colors: ['U', 'R'],
+  });
+  const strongUncommon = makeCard({
+    id: 'alsa-u1',
+    name: 'Synth Strong Uncommon',
+    rarity: 'uncommon',
+    mana_cost: '{1}{B}',
+    cmc: 2,
+    colors: ['B'],
+  });
+  const chaffRare = makeCard({
+    id: 'alsa-r2',
+    name: 'Synth Chaff Rare',
+    rarity: 'rare',
+    mana_cost: '{4}{W}',
+    cmc: 5,
+    colors: ['W'],
+  });
+  const solidUncommon = makeCard({
+    id: 'alsa-u2',
+    name: 'Synth Solid Uncommon',
+    rarity: 'uncommon',
+    mana_cost: '{2}{G}',
+    cmc: 3,
+    colors: ['G'],
+  });
+  const miniCtx = createDraftBenchmarkContext({
+    setCode: 'TST',
+    cards: [iconicRare, strongUncommon, solidUncommon, chaffRare],
+    seventeenLandsData: {
+      ...landsData,
+      cards: {
+        'Synth Iconic Rare': makeRating('Synth Iconic Rare', 0.575, 1.22),
+        'Synth Strong Uncommon': makeRating('Synth Strong Uncommon', 0.610, 2.65),
+        'Synth Solid Uncommon': makeRating('Synth Solid Uncommon', 0.555, 4.50),
+        'Synth Chaff Rare': makeRating('Synth Chaff Rare', 0.465, 6.20),
+      },
+    },
+    is17LandsEligible: true,
+    requestedSource: '17L',
+  });
+  const sharpBot = { ...createDraftBot(1, mulberry32(1)), rareDraftBias: 0, wrWeight: 0.14 };
+  const p1Pick = botChooseCard([iconicRare, strongUncommon], sharpBot, 1, 1, miniCtx, mulberry32(2), 0);
+  assert.equal(p1Pick.id, iconicRare.id, 'Opponent bot should prioritize ALSA 1.22 rare over ALSA 2.65 uncommon P1P1');
+
+  const chaffVsUnc = botChooseCard([chaffRare, solidUncommon], sharpBot, 1, 1, miniCtx, mulberry32(3), 0);
+  assert.equal(chaffVsUnc.id, solidUncommon.id, 'Sharp non-rare-drafting bot should pass ALSA 6.20 chaff rare for ALSA 4.50 playable');
+
+  const rareDrafterBot = { ...sharpBot, rareDraftBias: 24 };
+  const rdPick = botChooseCard([chaffRare, solidUncommon], rareDrafterBot, 1, 1, miniCtx, mulberry32(3), 0);
+  assert.equal(rdPick.id, chaffRare.id, 'Rare-drafter seat should take chaff rare over a mid-tier playable');
+
+  // Across 120 simulated Pack 1s, rares should dry up realistically by P1P4–P1P8
+  const rng = mulberry32(5150);
+  const N = 120;
+  let p1p4WithRare = 0;
+  let p1p8WithRare = 0;
+  let allFourWithRare = 0;
+  for (let i = 0; i < N; i++) {
+    let s = createFullDraftSession(ctx17L, rng);
+    let first4 = true;
+    for (let pk = 1; pk <= 8; pk++) {
+      const pack = s.activePacks[0].cards;
+      const hasRare = pack.some((c) => c.rarity === 'rare' || c.rarity === 'mythic');
+      if (pk <= 4 && !hasRare) first4 = false;
+      if (pk === 4 && hasRare) p1p4WithRare += 1;
+      if (pk === 8 && hasRare) p1p8WithRare += 1;
+      // Seat 0 takes the highest-ranked card in its pack (first slot is R/M if present)
+      s = submitFullDraftPick(s, pack[0].id, ctx17L, rng);
+    }
+    if (first4) allFourWithRare += 1;
+  }
+  assert.ok(p1p4WithRare / N <= 0.30, `Expected <= 30% of P1P4 packs to contain a rare, got ${p1p4WithRare}/${N}`);
+  assert.ok(p1p8WithRare / N <= 0.12, `Expected <= 12% of P1P8 packs to contain a rare, got ${p1p8WithRare}/${N}`);
+  assert.ok(allFourWithRare / N <= 0.08, `Expected <= 8% of drafts with rares in all P1P1–P1P4, got ${allFourWithRare}/${N}`);
 });
 
 console.log(`\nAll ${passed} Draft Simulator tests finished.`);

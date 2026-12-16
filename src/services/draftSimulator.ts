@@ -210,6 +210,10 @@ export interface DraftBotState {
   seatIndex: number;
   pool: Card[];
   colorAffinity: Record<WubrgColor, number>;
+  /** Extra pick weight toward rares/mythics (simulates ~25–30% Arena rare-drafters at a real table). */
+  rareDraftBias?: number;
+  /** Optional skill/sharpness weight (0–1) blending GIH WR alongside 17Lands ALSA. */
+  wrWeight?: number;
 }
 
 export interface FullDraftReportCard {
@@ -1815,17 +1819,32 @@ export function gradeDraftPick(
 
 export function createDraftBot(seatIndex: number, rng: () => number = Math.random): DraftBotState {
   const colorAffinity: Record<WubrgColor, number> = {
-    W: (rng() - 0.5) * 4.5,
-    U: (rng() - 0.5) * 4.5,
-    B: (rng() - 0.5) * 4.5,
-    R: (rng() - 0.5) * 4.5,
-    G: (rng() - 0.5) * 4.5,
+    W: (rng() - 0.5) * 4.0,
+    U: (rng() - 0.5) * 4.0,
+    B: (rng() - 0.5) * 4.0,
+    R: (rng() - 0.5) * 4.0,
+    G: (rng() - 0.5) * 4.0,
   };
+  // ~28% of table seats act as collection/rare-drafters (realistic MTG Arena Premier Draft mix)
+  const isRareDrafter = rng() < 0.28;
+  const rareDraftBias = isRareDrafter ? 16 + rng() * 10 : rng() < 0.25 ? 4 : 0;
+  // Sharpness mix: most bots lean strongly on empirical 17Lands ALSA, with 8–22% GIH WR awareness
+  const wrWeight = 0.08 + rng() * 0.14;
   return {
     seatIndex,
     pool: [],
     colorAffinity,
+    rareDraftBias,
+    wrWeight,
   };
+}
+
+/**
+ * Converts 17Lands ALSA (Average Last Seen At, 1.0–14.0) into a non-linear 0–100 draft-priority score.
+ * Log-scaling reflects that the gap between ALSA 1.2 and 2.5 is far steeper than 9.0 vs 11.0.
+ */
+export function alsaToPickPriority(alsa: number): number {
+  return clamp(100 - 44 * Math.log(clamp(alsa, 1.0, DRAFT_PACK_SIZE)), 0, 100);
 }
 
 export function botChooseCard(
@@ -1835,26 +1854,119 @@ export function botChooseCard(
   pickNumber: number,
   ctx: DraftBenchmarkContext,
   rng: () => number = Math.random,
-  noiseAmplitude = 4.5
+  noiseAmplitude = 8.5,
+  mode: 'opponent' | 'optimal' = 'opponent'
 ): Card {
   if (pack.length <= 1) return pack[0];
   const analysis = analyzePool(bot.pool, ctx);
-  const affinityScale = packNumber === 1 ? 1.0 : packNumber === 2 ? 0.35 : 0;
+
+  // Optimal autopilot mode (used for Seat 0 in Mid-Draft Pick) drafts winning, lane-coherent decks
+  // via scoreCardInContext instead of rare-drafting or chasing human popularity traps.
+  if (mode === 'optimal') {
+    let bestCard = pack[0];
+    let bestScore = -Infinity;
+    for (const card of pack) {
+      const ctxScore = scoreCardInContext(card, bot.pool, packNumber, pickNumber, ctx, analysis).total;
+      const noise = (rng() - 0.5) * noiseAmplitude;
+      if (ctxScore + noise > bestScore) {
+        bestScore = ctxScore + noise;
+        bestCard = card;
+      }
+    }
+    return bestCard;
+  }
+
+  // Opponent mode: modeled on 17Lands Premier Draft human pick order (ALSA), NOT pure GIH WR.
+  // Real humans stay relatively open early in Pack 1, commit strongly in Packs 2–3, and snap up
+  // low-ALSA rares/mythics far earlier than pure win-rate-only bots.
+  const commit =
+    packNumber === 1
+      ? clamp((pickNumber - 1) / 22, 0, 0.55)
+      : packNumber === 2
+        ? clamp(0.65 + (pickNumber - 1) / 36, 0.65, 0.92)
+        : 0.96;
+  const primarySet = new Set(analysis.primaryColors);
+  const affinityScale = packNumber === 1 ? 0.75 : packNumber === 2 ? 0.2 : 0;
+  const rareDraftBias = bot.rareDraftBias ?? 0;
+  const wrWeight = bot.wrWeight ?? 0.14;
 
   let bestCard = pack[0];
   let bestScore = -Infinity;
 
   for (const card of pack) {
     const bench = getCardBenchmarkInfo(card, ctx);
-    const ctxScore = scoreCardInContext(card, bot.pool, packNumber, pickNumber, ctx, analysis).total;
+    const isRareOrMythic = card.rarity === 'rare' || card.rarity === 'mythic';
+    const isMythic = card.rarity === 'mythic';
 
-    // Authentic 17Lands ALSA pressure: lower ALSA (e.g. 1.5) gets drafted earlier
-    const alsaPressure =
-      bench.alsa !== undefined ? (DRAFT_PACK_SIZE - clamp(bench.alsa, 1, DRAFT_PACK_SIZE)) * 1.15 : 0;
+    let base: number;
+    let rarityBoost = 0;
+
+    if (bench.alsa !== undefined) {
+      // Primary driver: non-linear 17Lands ALSA priority, lightly blended with power rating
+      const alsaPriority = alsaToPickPriority(bench.alsa);
+      base = alsaPriority * (1 - wrWeight) + bench.normalizedScore * wrWeight;
+
+      // 17Lands ALSA averages open Pack 1 with color-locked Packs 2–3, so playable rares
+      // (ALSA <= 4.0) are drafted noticeably earlier in Pack 1 than their 3-pack ALSA alone.
+      // Taper down for true unplayable chaff rares (ALSA >= 5.5) so sharp bots still pass them.
+      if (isRareOrMythic) {
+        const playabilityFactor = clamp((6.0 - bench.alsa) / 2.2, 0.25, 1.0);
+        const p1Adjust = packNumber === 1 ? 10 * playabilityFactor : 3 * playabilityFactor;
+        const mythicNudge = isMythic ? 3 : 0;
+        rarityBoost = p1Adjust + mythicNudge + rareDraftBias;
+      }
+    } else {
+      // Fallback when ALSA isn't available (unreleased/ineligible sets): use benchmark power
+      // plus a realistic rarity prestige curve so bots still draft rares early.
+      base = bench.normalizedScore;
+      const packScale = packNumber === 1 ? 1.0 : 0.55;
+      if (isMythic) rarityBoost = 15 * packScale + rareDraftBias;
+      else if (isRareOrMythic) rarityBoost = 11 * packScale + rareDraftBias;
+      else if (card.rarity === 'uncommon') rarityBoost = 3 * packScale;
+    }
+
+    // Color-lane fit (soft in early Pack 1, strong in Packs 2–3)
+    let colorAdj = 0;
+    const land = isCardLand(card);
+    if (land) {
+      const fixing = getCardFixingColors(card);
+      const hits = fixing.filter((c) => primarySet.has(c)).length;
+      if (analysis.primaryColors.length > 0 && fixing.length >= 2) {
+        colorAdj = hits >= 2 ? 7 * commit : hits === 1 ? 2.5 * commit : -4 * commit;
+      }
+    } else {
+      const parsed = parseManaPips(card);
+      let offPips = 0;
+      for (const c of WUBRG_COLORS) {
+        if (parsed.pips[c] > 0 && !primarySet.has(c)) offPips += parsed.pips[c];
+      }
+      for (const hybrid of parsed.hybridTokens) {
+        if (!hybrid.some((c) => primarySet.has(c))) offPips += 1;
+      }
+
+      if (analysis.primaryColors.length === 0) {
+        const wc = getCardWubrgColors(card).length;
+        colorAdj = wc >= 3 ? -3.0 : wc === 2 ? -1.0 : 0;
+      } else if (offPips === 0) {
+        colorAdj = 21 * commit;
+      } else if (analysis.primaryColors.length === 1 && offPips === 1) {
+        // Still picking a second color rather than splashing a third
+        colorAdj = -2.0 * commit;
+      } else if (
+        offPips === 1 &&
+        (card.cmc || 0) >= 3 &&
+        ((bench.alsa !== undefined && bench.alsa <= 2.6) || bench.normalizedScore >= 72)
+      ) {
+        // Splashable high-impact single-pip card
+        colorAdj = -6.0 * commit;
+      } else {
+        colorAdj = -(15 + (offPips - 1) * 6) * commit;
+      }
+    }
 
     let colorBias = 0;
-    if (affinityScale > 0 && card.colors?.length) {
-      const wubrg = card.colors.filter(isWubrg);
+    if (affinityScale > 0) {
+      const wubrg = getCardWubrgColors(card);
       if (wubrg.length > 0) {
         colorBias =
           (wubrg.reduce((sum, c) => sum + bot.colorAffinity[c], 0) / wubrg.length) * affinityScale;
@@ -1862,7 +1974,7 @@ export function botChooseCard(
     }
 
     const noise = (rng() - 0.5) * noiseAmplitude;
-    const total = ctxScore + alsaPressure + colorBias + noise;
+    const total = base + rarityBoost + colorAdj + colorBias + noise;
     if (total > bestScore) {
       bestScore = total;
       bestCard = card;
@@ -2153,7 +2265,8 @@ export function generateMidDraftScenario(
       session.pickNumber,
       ctx,
       rng,
-      1.2 // Low noise for a coherent, realistic drafted pool
+      1.2, // Low noise for a coherent, realistic drafted pool
+      'optimal'
     );
     session = submitFullDraftPick(session, smartPick.id, ctx, rng);
   }
