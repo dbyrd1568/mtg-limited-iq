@@ -32,8 +32,6 @@ export const defaultStats: UserProfileStats = {
   overallAccuracy: 0,
   currentStreak: 0,
   bestStreak: 0,
-  xp: 0,
-  level: 1,
   categories: defaultCategories,
   sets: {},
   missedCards: {},
@@ -261,17 +259,20 @@ export function normalizeUserProfileStats(raw?: Partial<UserProfileStats> | null
     ? Math.round((totalCorrect / totalQuestions) * 100)
     : (Number(raw.overallAccuracy) || 0);
 
+  const { xp: _legacyXp, level: _legacyLevel, ...rest } = raw as Partial<UserProfileStats> & {
+    xp?: unknown;
+    level?: unknown;
+  };
+
   return {
     ...defaultStats,
-    ...raw,
+    ...rest,
     totalQuizzes: Number(raw.totalQuizzes) || 0,
     totalQuestions,
     totalCorrect,
     overallAccuracy,
     currentStreak: Number(raw.currentStreak) || 0,
     bestStreak: Number(raw.bestStreak) || 0,
-    xp: Number(raw.xp) || 0,
-    level: Math.max(1, Number(raw.level) || Math.floor((Number(raw.xp) || 0) / 500) + 1),
     categories,
     sets: raw.sets && typeof raw.sets === 'object' ? raw.sets : {},
     missedCards: raw.missedCards && typeof raw.missedCards === 'object' ? raw.missedCards : {},
@@ -330,10 +331,6 @@ export function recordQuizCompletion(result: QuizResult, userId?: string): UserP
   } else {
     stats.currentStreak = 0;
   }
-
-  // XP Calculation
-  const xpEarned = result.score * 25 + (result.percentage >= 90 ? 100 : result.percentage >= 70 ? 50 : 10);
-  stats.xp += xpEarned;
 
   // Category breakdowns
   result.questions.forEach((q) => {

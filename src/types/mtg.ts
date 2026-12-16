@@ -318,8 +318,6 @@ export interface UserProfileStats {
   overallAccuracy: number;
   currentStreak: number;
   bestStreak: number;
-  xp: number;
-  level: number;
   categories: Record<QuestionCategory, { attempted: number; correct: number }>;
   sets: Record<string, SetMasteryStat>;
   missedCards: Record<string, MissedCardRecord>;

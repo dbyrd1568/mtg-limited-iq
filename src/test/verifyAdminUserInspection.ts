@@ -55,8 +55,6 @@ async function runVerification() {
     totalQuestions: 25,
     totalCorrect: 22,
     quizAccuracy: 88,
-    xp: 450,
-    level: 3,
     cardsGradedTotal: 3,
     setsGradedCount: 1,
     gradingAccuracyScore: 82,

@@ -25,7 +25,6 @@ export const QuizSummary: React.FC<QuizSummaryProps> = ({
 
   const isHighScorer = result.percentage >= 75;
   const incorrectQuestions = result.questions.filter((q) => !result.answers[q.id]?.isCorrect);
-  const xpEarned = result.score * 25 + (result.percentage >= 90 ? 100 : result.percentage >= 70 ? 50 : 10);
 
   useEffect(() => {
     if (isHighScorer) {
@@ -86,15 +85,6 @@ export const QuizSummary: React.FC<QuizSummaryProps> = ({
               <span className="text-[10px] uppercase font-bold text-slate-500">Correct</span>
             </div>
             <span className="text-xs text-slate-500 dark:text-slate-400 mt-2 font-medium">Score</span>
-          </div>
-
-          {/* XP Gained */}
-          <div className="flex flex-col items-center">
-            <div className="w-24 h-24 rounded-3xl bg-slate-50 dark:bg-[#17181c] border border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center shadow-xs">
-              <span className="text-2xl font-bold font-mono text-amber-600 dark:text-amber-300">+{xpEarned}</span>
-              <span className="text-[10px] uppercase font-bold text-slate-500">Draft XP</span>
-            </div>
-            <span className="text-xs text-slate-500 dark:text-slate-400 mt-2 font-medium">Experience</span>
           </div>
 
           {/* Time Spent */}

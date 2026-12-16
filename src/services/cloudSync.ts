@@ -114,8 +114,6 @@ export function queueStatsSync(userId: string, stats: UserProfileStats): void {
         return;
       }
 
-      const xp = Number.isFinite(stats.xp) ? Math.round(stats.xp) : 0;
-      const level = Number.isFinite(stats.level) ? Math.max(1, Math.round(stats.level)) : 1;
       const accuracy = Number.isFinite(stats.overallAccuracy)
         ? Math.max(0, Math.min(100, Math.round(stats.overallAccuracy)))
         : stats.totalQuestions > 0
@@ -125,8 +123,6 @@ export function queueStatsSync(userId: string, stats: UserProfileStats): void {
       const { error } = await supabase.from('user_stats').upsert(
         {
           user_id: userId,
-          xp,
-          level,
           overall_accuracy: accuracy,
           stats_json: stats,
           updated_at: new Date().toISOString(),
@@ -488,7 +484,7 @@ export async function migrateLocalDataToCloud(
 
     // 1. Merge & Upload Stats
     const localStats = loadUserStats(localGuestId);
-    if (localStats.totalQuestions > 0 || localStats.xp > 0) {
+    if (localStats.totalQuestions > 0 || localStats.totalQuizzes > 0) {
       const { data: remoteRow } = await supabase
         .from('user_stats')
         .select('stats_json')
@@ -500,8 +496,6 @@ export async function migrateLocalDataToCloud(
       const mergedStats: UserProfileStats = remoteStats
         ? {
             ...remoteStats,
-            xp: Math.max(remoteStats.xp || 0, localStats.xp || 0),
-            level: Math.max(remoteStats.level || 1, localStats.level || 1),
             totalQuizzes: Math.max(remoteStats.totalQuizzes || 0, localStats.totalQuizzes || 0),
             totalQuestions: Math.max(remoteStats.totalQuestions || 0, localStats.totalQuestions || 0),
             totalCorrect: Math.max(remoteStats.totalCorrect || 0, localStats.totalCorrect || 0),
@@ -527,8 +521,6 @@ export async function migrateLocalDataToCloud(
       const { error: statsErr } = await supabase.from('user_stats').upsert(
         {
           user_id: cloudUserId,
-          xp: Math.round(mergedStats.xp) || 0,
-          level: Math.round(mergedStats.level) || 1,
           overall_accuracy: accuracy,
           stats_json: mergedStats,
           updated_at: new Date().toISOString(),

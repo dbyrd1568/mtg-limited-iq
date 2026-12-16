@@ -34,8 +34,6 @@ if (typeof localStorage === 'undefined') {
 const guestId = 'user_default';
 const testStats: UserProfileStats = {
   ...defaultStats,
-  xp: 450,
-  level: 1,
   totalQuizzes: 3,
   totalQuestions: 15,
   totalCorrect: 13,
@@ -46,7 +44,6 @@ const testStats: UserProfileStats = {
 
 saveUserStats(testStats, guestId);
 const loadedStats = loadUserStats(guestId);
-console.assert(loadedStats.xp === 450, `Expected XP 450, got ${loadedStats.xp}`);
 console.assert(loadedStats.totalQuizzes === 3, `Expected 3 quizzes, got ${loadedStats.totalQuizzes}`);
 console.assert(loadedStats.overallAccuracy === 87, `Expected 87% accuracy, got ${loadedStats.overallAccuracy}`);
 console.log('✓ Guest stats correctly persist and calculate locally.');

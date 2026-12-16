@@ -15,6 +15,7 @@ export const KNOWN_FEATURES = {
   CARD_GRADING: 'card_grading',
   BLIND_GRADING: 'blind_grading',
   CARD_QUIZ: 'card_quiz',
+  DRAFT_DRILLS: 'draft_drills',
   SET_EXPLORER: 'set_explorer',
   ARCHETYPE_FORECAST: 'archetype_forecast',
   SIMILAR_CARDS: 'similar_cards',

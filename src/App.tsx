@@ -26,6 +26,7 @@ import { EmptySetPlaceholder } from './components/UI/EmptySetPlaceholder';
 import { QuizSetup } from './components/Quiz/QuizSetup';
 import { QuizActive } from './components/Quiz/QuizActive';
 import { QuizSummary } from './components/Quiz/QuizSummary';
+import { DraftDrillsHub } from './components/Draft/DraftDrillsHub';
 import { EvaluationHub } from './components/Evaluation/EvaluationHub';
 import { ExportGradesModal } from './components/Evaluation/ExportGradesModal';
 import { StatsDashboard } from './components/Stats/StatsDashboard';
@@ -34,7 +35,7 @@ import { QuickRateModal } from './components/Evaluation/QuickRateModal';
 import { SimilarCardsModal } from './components/Evaluation/SimilarCardsModal';
 import { SharedGradesView } from './components/Shared/SharedGradesView';
 import { parseAppUrlParams, updateAppUrlParams } from './services/urlParams';
-import { Brain, Flame, ShieldAlert } from 'lucide-react';
+import { Brain, Flame, Layers, ShieldAlert } from 'lucide-react';
 import { PlaneswalkerSymbol } from './components/UI/PlaneswalkerSymbol';
 import { SetBadge, SetSymbol } from './components/UI/SetSymbol';
 import { LegalModal, LegalDocType } from './components/Legal/LegalModal';
@@ -49,7 +50,7 @@ const AppContent: React.FC = () => {
     const params = parseAppUrlParams();
     return params.tab || 'evaluation';
   });
-  const [quizSubTab, setQuizSubTab] = useState<'take' | 'threats' | 'stats'>(() => {
+  const [quizSubTab, setQuizSubTab] = useState<'take' | 'draft' | 'threats' | 'stats'>(() => {
     const params = parseAppUrlParams();
     return params.quiz_subtab || 'take';
   });
@@ -555,6 +556,10 @@ const AppContent: React.FC = () => {
     }, currentUser);
   };
 
+  const handleCompleteDraftDrill = useCallback((metadata: Record<string, unknown>) => {
+    trackFeature(KNOWN_FEATURES.DRAFT_DRILLS, metadata, currentUser);
+  }, [currentUser]);
+
   const handleRetakeQuiz = () => {
     if (activeSettings) {
       handleStartQuiz(activeSettings);
@@ -837,17 +842,34 @@ const AppContent: React.FC = () => {
                         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
                           <div className="flex items-center gap-1 bg-slate-100/90 dark:bg-[#17181c] p-1 rounded-xl border border-slate-200/90 dark:border-slate-800/80 shadow-xs shrink-0">
                             <button
+                              type="button"
                               onClick={() => {
                                 setQuizSubTab('take');
                                 updateAppUrlParams({ tab: 'quiz', subtab: undefined });
                               }}
-                              className={`px-2.5 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                              className={`px-2.5 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                                 quizSubTab === 'take'
                                   ? 'bg-violet-600 text-white shadow-xs font-bold'
                                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
                               }`}
                             >
                               Take Quiz
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQuizSubTab('draft');
+                                updateAppUrlParams({ tab: 'quiz', subtab: 'draft' });
+                              }}
+                              className={`px-2.5 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                                quizSubTab === 'draft'
+                                  ? 'bg-violet-600 text-white shadow-xs font-bold'
+                                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+                              }`}
+                            >
+                              <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Draft Drills</span>
                             </button>
 
                             <button
@@ -881,7 +903,7 @@ const AppContent: React.FC = () => {
                           </div>
                         </div>
 
-                        {/* Right: Streak & Level Badges aligned like the action buttons in Grading */}
+                        {/* Right: Streak Badge aligned like the action buttons in Grading */}
                         <div className="flex items-center justify-end gap-1.5 shrink-0 flex-wrap">
                           <div
                             className="px-2.5 py-1 rounded-lg text-xs font-semibold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-700/50 flex items-center gap-1.5 whitespace-nowrap shadow-2xs"
@@ -889,14 +911,6 @@ const AppContent: React.FC = () => {
                           >
                             <Flame className="w-3.5 h-3.5 fill-amber-500 text-amber-500 shrink-0" />
                             <span>{userStats?.currentStreak || 0} Streak</span>
-                          </div>
-
-                          <div
-                            className="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-[#17181c] border border-slate-200 dark:border-slate-800 flex items-center gap-1.5 whitespace-nowrap shadow-2xs"
-                            title={`Level ${userStats?.level || 1} (${userStats?.xp || 0} Total XP) • Gain XP by taking quizzes and grading cards`}
-                          >
-                            <span className="font-mono font-bold text-violet-600 dark:text-violet-400">Lv.{userStats?.level || 1}</span>
-                            <span className="text-slate-500 dark:text-slate-400 text-[11px]">({userStats?.xp || 0} XP)</span>
                           </div>
                         </div>
                       </div>
@@ -930,6 +944,18 @@ const AppContent: React.FC = () => {
                           />
                         )}
                       </>
+                    )}
+
+                    {quizSubTab === 'draft' && (
+                      <DraftDrillsHub
+                        cards={cards}
+                        currentSet={currentSet}
+                        seventeenLandsData={seventeenLandsData}
+                        userEvaluations={userEvaluations}
+                        isLoading={isLoadingCards}
+                        onOpenSetSelector={() => setIsSetSelectorOpen(true)}
+                        onCompleteDrill={handleCompleteDraftDrill}
+                      />
                     )}
 
                     {quizSubTab === 'threats' && (

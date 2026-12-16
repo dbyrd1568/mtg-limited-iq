@@ -436,7 +436,6 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                             </span>
                           )}
                         </div>
-                        <span className="text-[11px] text-slate-400 font-mono">Lv.{user.level} • {user.xp} XP</span>
                       </div>
                     </div>
                   </td>

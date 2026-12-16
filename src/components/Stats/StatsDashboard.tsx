@@ -182,9 +182,6 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
                 <BarChart3 className="w-3.5 h-3.5" />
                 Category Analytics & Mastery
               </span>
-              <span className="text-xs font-mono text-slate-500 dark:text-slate-400 font-bold">
-                Level {userStats.level} ({userStats.xp} XP)
-              </span>
             </div>
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-slate-900 dark:text-white font-heading tracking-tight">
               Quiz Mastery & Category Analytics

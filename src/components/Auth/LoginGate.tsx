@@ -265,7 +265,7 @@ export const LoginGate: React.FC<LoginGateProps> = ({ onAuthenticated }) => {
                 <div>
                   <div className="text-xs font-bold text-slate-900 dark:text-white font-heading">Mastery Drills</div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight mt-0.5">
-                    Climb levels and practice targeted quizzes on cards you evaluated incorrectly.
+                    Practice draft drills and targeted quizzes on cards you evaluated incorrectly.
                   </div>
                 </div>
               </div>

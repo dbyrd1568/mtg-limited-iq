@@ -680,7 +680,7 @@ export const QuizActive: React.FC<QuizActiveProps> = ({
                   <>
                     <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                     <span className="text-sm font-bold text-emerald-800 dark:text-emerald-200">
-                      Correct Evaluation! +25 Draft XP
+                      Correct Evaluation!
                     </span>
                   </>
                 ) : (

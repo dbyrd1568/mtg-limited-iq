@@ -603,8 +603,6 @@ export async function fetchUserDirectory(): Promise<AdminUserSummary[]> {
           const remoteEvals = evalsMap.get(p.id) || {};
 
           let resolvedStats = remoteStats?.stats_json || {
-            xp: remoteStats?.xp || 0,
-            level: remoteStats?.level || 1,
             overallAccuracy: remoteStats?.overall_accuracy || 0,
             totalQuizzes: 0,
             totalQuestions: 0,
@@ -616,7 +614,7 @@ export async function fetchUserDirectory(): Promise<AdminUserSummary[]> {
           if (activeUser && activeUser.id === p.id) {
             const localStats = loadUserStats(activeUser.id);
             const localEvals = loadUserEvaluations(activeUser.id);
-            if ((localStats.xp || 0) > (resolvedStats.xp || 0)) {
+            if ((localStats.totalQuestions || 0) > (resolvedStats.totalQuestions || 0)) {
               resolvedStats = localStats;
             }
             if (Object.keys(localEvals).length > Object.keys(resolvedEvals).length) {
@@ -764,8 +762,6 @@ export async function fetchUserDirectory(): Promise<AdminUserSummary[]> {
       totalQuestions: stats.totalQuestions || 0,
       totalCorrect: stats.totalCorrect || 0,
       quizAccuracy: stats.overallAccuracy || 0,
-      xp: stats.xp || 0,
-      level: stats.level || 1,
       cardsGradedTotal,
       setsGradedCount,
       gradingAccuracyScore: accuracyScore,
@@ -1712,7 +1708,7 @@ export async function exportAdminDataAsCSV(): Promise<{
   const features = await fetchFeatureUsageMetrics('all');
 
   // Users CSV
-  const userHeaders = ['ID', 'Name', 'Email', 'Provider', 'Last Login', 'Quizzes', 'Cards Graded', 'Sets Graded', 'Accuracy %', 'GPA', 'Level', 'XP', 'Admin'];
+  const userHeaders = ['ID', 'Name', 'Email', 'Provider', 'Last Login', 'Quizzes', 'Cards Graded', 'Sets Graded', 'Accuracy %', 'GPA', 'Admin'];
   const userRows = users.map((u) => [
     `"${u.id}"`,
     `"${u.name}"`,
@@ -1724,8 +1720,6 @@ export async function exportAdminDataAsCSV(): Promise<{
     u.setsGradedCount,
     u.gradingAccuracyScore,
     u.gradingGpa,
-    u.level,
-    u.xp,
     u.isAdmin ? 'YES' : 'NO',
   ]);
   const usersCsv = [userHeaders.join(','), ...userRows.map((r) => r.join(','))].join('\n');

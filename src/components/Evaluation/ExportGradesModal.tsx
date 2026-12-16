@@ -184,8 +184,6 @@ export const ExportGradesModal: React.FC<ExportGradesModalProps> = ({
         gradedSets: uniqueSetsGraded,
         totalQuizzesCompleted: userProfileStats.totalQuizzes,
         overallQuizAccuracy: `${userProfileStats.overallAccuracy}%`,
-        userLevel: userProfileStats.level,
-        xp: userProfileStats.xp,
       },
       evaluations: allUserEvaluations,
       stats: userProfileStats,
@@ -1121,7 +1119,7 @@ export const ExportGradesModal: React.FC<ExportGradesModalProps> = ({
           {activeTab === 'backup' && (
             <div className="space-y-6">
               {/* Overview Metrics Cards */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#17181c] border border-slate-200 dark:border-slate-800">
                   <div className="text-[11px] font-mono text-slate-400 uppercase tracking-wider">Total Graded</div>
                   <div className="text-2xl font-black text-violet-600 dark:text-cyan-300 font-heading mt-0.5">
@@ -1147,16 +1145,6 @@ export const ExportGradesModal: React.FC<ExportGradesModalProps> = ({
                   </div>
                   <div className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-0.5">
                     {userProfileStats.overallAccuracy}% accuracy
-                  </div>
-                </div>
-
-                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#17181c] border border-slate-200 dark:border-slate-800">
-                  <div className="text-[11px] font-mono text-slate-400 uppercase tracking-wider">Profile Level</div>
-                  <div className="text-2xl font-black text-amber-500 dark:text-amber-400 font-heading mt-0.5">
-                    Lv {userProfileStats.level}
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    {userProfileStats.xp} Total XP
                   </div>
                 </div>
               </div>

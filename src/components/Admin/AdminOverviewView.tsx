@@ -437,7 +437,7 @@ export const AdminOverviewView: React.FC<AdminOverviewViewProps> = ({
                         )}
                       </div>
                       <div className="text-[11px] text-slate-400">
-                        {user.email || 'Local User'} • Lv.{user.level}
+                        {user.email || 'Local User'}
                       </div>
                     </div>
                   </div>

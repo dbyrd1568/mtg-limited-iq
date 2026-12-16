@@ -29,8 +29,6 @@ export interface AdminUserSummary {
   totalQuestions: number;
   totalCorrect: number;
   quizAccuracy: number;
-  xp: number;
-  level: number;
   cardsGradedTotal: number;
   setsGradedCount: number;
   gradingAccuracyScore: number;
